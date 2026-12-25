@@ -71,14 +71,15 @@ import kotlinx.coroutines.launch
 import lt.ongsa.heliotrope.android.data.remote.ExtractionStatus
 import lt.ongsa.heliotrope.android.data.remote.SourceExtractorRegistry
 import lt.ongsa.heliotrope.android.data.repository.VaultRepository
-import lt.ongsa.heliotrope.android.domain.model.Tag
+import lt.ongsa.heliotrope.android.domain.model.ParsedTagInput
+import lt.ongsa.heliotrope.android.domain.model.TagEntity
 import lt.ongsa.heliotrope.android.domain.model.TagWithCount
 import lt.ongsa.heliotrope.android.domain.util.ImageDimensions
 import lt.ongsa.heliotrope.android.domain.util.extractUrlsFromText
 import lt.ongsa.heliotrope.android.domain.util.mimeForExtension
 import lt.ongsa.heliotrope.android.domain.util.nextUlid
 import lt.ongsa.heliotrope.android.domain.util.normalizeUrl
-import lt.ongsa.heliotrope.android.domain.util.parseTags
+import lt.ongsa.heliotrope.android.domain.util.parseTagInputs
 import lt.ongsa.heliotrope.android.domain.util.suggestArtistTagFromUrl
 import lt.ongsa.heliotrope.android.ui.components.SourcesEditorSection
 import lt.ongsa.heliotrope.android.ui.components.TagEditorSection
@@ -102,7 +103,7 @@ fun ImportScreen(
   }
 
   var stagedImages by remember(sessionId) { mutableStateOf<List<StagedImage>>(emptyList()) }
-  var tags by remember(sessionId) { mutableStateOf<List<Tag>>(emptyList()) }
+  var tags by remember(sessionId) { mutableStateOf<List<TagEntity>>(emptyList()) }
   var tagInput by remember(sessionId) { mutableStateOf("") }
   var tagSuggestions by remember(sessionId) { mutableStateOf<List<TagWithCount>>(emptyList()) }
   var sources by remember(sessionId) { mutableStateOf<List<String>>(emptyList()) }
@@ -116,17 +117,19 @@ fun ImportScreen(
   var errorBanner by remember(sessionId) { mutableStateOf<String?>(null) }
 
   DisposableEffect(stagingDir) {
-    onDispose {
-      stagingDir.deleteRecursively()
-    }
+    onDispose { stagingDir.deleteRecursively() }
   }
 
   fun appendStagedUnique(incoming: List<StagedImage>) {
     val existingShas = stagedImages.map { it.sha256 }.toHashSet()
     val fresh = incoming.filter { existingShas.add(it.sha256) }
-    if (fresh.isNotEmpty()) {
-      stagedImages = stagedImages + fresh
-    }
+    if (fresh.isNotEmpty()) stagedImages = stagedImages + fresh
+  }
+
+  suspend fun resolveAndAppendTags(inputs: List<ParsedTagInput>) {
+    if (inputs.isEmpty()) return
+    val resolved = inputs.map { repository.resolveOrCreateTag(it) }
+    tags = (tags + resolved).distinctBy { it.id }
   }
 
   suspend fun runRemoteExtraction(inputUrl: String) {
@@ -145,7 +148,7 @@ fun ImportScreen(
         sources = (sources + result.canonicalSources).distinct()
       }
       if (result.suggestedTags.isNotEmpty()) {
-        tags = (tags + result.suggestedTags).distinct()
+        resolveAndAppendTags(result.suggestedTags)
       }
       if (note.isBlank() && !result.note.isNullOrBlank()) {
         note = result.note
@@ -174,13 +177,11 @@ fun ImportScreen(
             appendStagedUnique(downloaded)
             statusBanner = buildString {
               append("Fetched ${downloaded.size} full-res image(s) via ${result.backendName}.")
-              if (result.hasUnsupportedMedia) {
-                append(" (Video/GIF attachments skipped.)")
-              }
+              if (result.hasUnsupportedMedia) append(" (Video/GIF attachments skipped.)")
             }
           } else {
             statusBanner = null
-            errorBanner = "Metadata found via ${result.backendName}, but downloading image bytes failed. You can pick the image manually below."
+            errorBanner = "Metadata found via ${result.backendName}, but downloading image bytes failed. Pick the image manually below."
           }
         }
 
@@ -208,7 +209,6 @@ fun ImportScreen(
     }
   }
 
-  // Handle initial Android Share Sheet payload once per import session.
   LaunchedEffect(sessionId) {
     val payload = initialShare ?: return@LaunchedEffect
 
@@ -231,9 +231,7 @@ fun ImportScreen(
       val urls = extractUrlsFromText(sharedText)
       if (urls.isNotEmpty()) {
         sources = (sources + urls).distinct()
-        urls.mapNotNull(::suggestArtistTagFromUrl).takeIf { it.isNotEmpty() }?.let { suggested ->
-          tags = (tags + suggested).distinct()
-        }
+        resolveAndAppendTags(urls.mapNotNull(::suggestArtistTagFromUrl))
         val extractable = urls.firstOrNull { sourceExtractors.canExtract(it) }
         if (extractable != null) {
           runRemoteExtraction(extractable)
@@ -246,11 +244,11 @@ fun ImportScreen(
     }
   }
 
-  // Live tag autocomplete
   LaunchedEffect(tagInput, tags) {
     val currentToken = tagInput.substringAfterLast(' ').trim()
+    val chosenIds = tags.map { it.id }.toSet()
     tagSuggestions = if (currentToken.isNotEmpty()) {
-      repository.suggestTags(currentToken, limit = 12).filter { it.tag !in tags }
+      repository.suggestTags(currentToken, limit = 12).filter { it.tag.id !in chosenIds }
     } else {
       emptyList()
     }
@@ -294,12 +292,11 @@ fun ImportScreen(
     }
   }
 
-  fun commitTagInput() {
-    val parsed = parseTags(tagInput)
-    if (parsed.isNotEmpty()) {
-      tags = (tags + parsed).distinct()
-      tagInput = ""
-    }
+  fun commitTagInput(raw: String = tagInput) {
+    val parsed = parseTagInputs(raw)
+    if (parsed.isEmpty()) return
+    tagInput = ""
+    scope.launch { resolveAndAppendTags(parsed) }
   }
 
   fun commitSourceInput(): String? {
@@ -307,7 +304,7 @@ fun ImportScreen(
     if (clean.isEmpty()) return null
     sources = (sources + clean).distinct()
     suggestArtistTagFromUrl(clean)?.let { suggested ->
-      if (suggested !in tags) tags = tags + suggested
+      scope.launch { resolveAndAppendTags(listOf(suggested)) }
     }
     sourceInput = ""
     return clean
@@ -344,21 +341,25 @@ fun ImportScreen(
       ) {
         Button(
           onClick = {
-            commitTagInput()
-            commitSourceInput()
             val chosen = stagedImages.filter { it.selected }
             if (chosen.isEmpty()) return@Button
+            val pendingTagText = tagInput
+            tagInput = ""
+            commitSourceInput()
             scope.launch {
               isSaving = true
               errorBanner = null
               try {
+                val extraTags = parseTagInputs(pendingTagText).map { repository.resolveOrCreateTag(it) }
+                val finalTags = (tags + extraTags).distinctBy { it.id }
+                tags = finalTags
                 val savedShas = chosen.map { img ->
                   repository.importFile(
                     sourceFile = img.localFile,
                     mimeTypeHint = img.mimeType,
                     originalFilename = img.originalFilename,
                     dimensionsHint = ImageDimensions(img.width, img.height),
-                    tags = tags,
+                    tags = finalTags,
                     sources = sources,
                     note = note,
                   ).sha256
@@ -403,7 +404,6 @@ fun ImportScreen(
         .padding(horizontal = 16.dp, vertical = 8.dp),
       verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-      // Status & error banners
       statusBanner?.let { msg ->
         Surface(
           shape = RoundedCornerShape(8.dp),
@@ -457,7 +457,6 @@ fun ImportScreen(
         }
       }
 
-      // Manual image pickers (Photo Picker + Raw Files for exact untouched bytes)
       Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Images", style = MaterialTheme.typography.titleSmall)
         Row(
@@ -499,16 +498,13 @@ fun ImportScreen(
                     if (it.id == img.id) it.copy(selected = !it.selected) else it
                   }
                 },
-                onRemove = {
-                  stagedImages = stagedImages.filterNot { it.id == img.id }
-                },
+                onRemove = { stagedImages = stagedImages.filterNot { it.id == img.id } },
               )
             }
           }
         }
       }
 
-      // Multiple Source URLs + pluggable remote fetcher trigger
       SourcesEditorSection(
         sources = sources,
         inputText = sourceInput,
@@ -526,33 +522,25 @@ fun ImportScreen(
         },
       )
 
-      // Namespaced color-coded tags editor
       TagEditorSection(
         tags = tags,
         inputText = tagInput,
         suggestions = tagSuggestions,
         onInputChange = { next ->
           if (next.endsWith(" ") && !next.trimEnd().endsWith(":")) {
-            val parsed = parseTags(next)
-            if (parsed.isNotEmpty()) {
-              tags = (tags + parsed).distinct()
-              tagInput = ""
-            } else {
-              tagInput = next
-            }
+            commitTagInput(next)
           } else {
             tagInput = next
           }
         },
         onCommitInput = { commitTagInput() },
         onSelectSuggestion = { chosen ->
-          tags = (tags + chosen).distinct()
+          tags = (tags + chosen).distinctBy { it.id }
           tagInput = ""
         },
-        onRemoveTag = { t -> tags = tags - t },
+        onRemoveTag = { t -> tags = tags.filterNot { it.id == t.id } },
       )
 
-      // Optional Note / Caption
       Column {
         Text("Note (optional)", style = MaterialTheme.typography.titleSmall)
         Spacer(Modifier.height(6.dp))

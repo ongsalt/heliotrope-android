@@ -43,7 +43,8 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
-import lt.ongsa.heliotrope.android.domain.model.Tag
+import lt.ongsa.heliotrope.android.domain.model.SearchFilter
+import lt.ongsa.heliotrope.android.domain.model.TagEntity
 import lt.ongsa.heliotrope.android.domain.model.TagNamespace
 import lt.ongsa.heliotrope.android.domain.model.TagWithCount
 import lt.ongsa.heliotrope.android.ui.theme.tagAccentColor
@@ -66,9 +67,10 @@ fun formatTimestamp(millis: Long): String =
 
 @Composable
 fun BooruTagChip(
-  tag: Tag,
+  tag: TagEntity,
   modifier: Modifier = Modifier,
   count: Int? = null,
+  matchedAlias: String? = null,
   onClick: (() -> Unit)? = null,
   onRemove: (() -> Unit)? = null,
 ) {
@@ -88,7 +90,7 @@ fun BooruTagChip(
       verticalAlignment = Alignment.CenterVertically,
     ) {
       Text(
-        text = tag.displayText,
+        text = if (matchedAlias != null) "${tag.displayText} (≈$matchedAlias)" else tag.displayText,
         color = accent,
         style = MaterialTheme.typography.labelMedium,
         fontFamily = FontFamily.Monospace,
@@ -120,16 +122,59 @@ fun BooruTagChip(
   }
 }
 
+@Composable
+fun SearchFilterChip(
+  filter: SearchFilter,
+  onRemove: () -> Unit,
+) {
+  when (filter) {
+    is SearchFilter.ByTag -> BooruTagChip(tag = filter.tag, onRemove = onRemove)
+    is SearchFilter.ByTerm -> {
+      val accent = filter.namespace?.let(::tagAccentColor) ?: MaterialTheme.colorScheme.secondary
+      val container = filter.namespace?.let(::tagContainerColor) ?: MaterialTheme.colorScheme.surfaceVariant
+      Surface(
+        shape = RoundedCornerShape(6.dp),
+        color = container,
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
+      ) {
+        Row(
+          modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Text(
+            text = filter.displayText,
+            color = accent,
+            style = MaterialTheme.typography.labelMedium,
+            fontFamily = FontFamily.Monospace,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+          Spacer(Modifier.width(4.dp))
+          Icon(
+            imageVector = Icons.Default.Close,
+            contentDescription = "Remove ${filter.displayText}",
+            tint = accent,
+            modifier = Modifier
+              .size(14.dp)
+              .clickable(onClick = onRemove),
+          )
+        }
+      }
+    }
+  }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TagEditorSection(
-  tags: List<Tag>,
+  tags: List<TagEntity>,
   inputText: String,
   suggestions: List<TagWithCount>,
   onInputChange: (String) -> Unit,
   onCommitInput: () -> Unit,
-  onSelectSuggestion: (Tag) -> Unit,
-  onRemoveTag: (Tag) -> Unit,
+  onSelectSuggestion: (TagEntity) -> Unit,
+  onRemoveTag: (TagEntity) -> Unit,
   modifier: Modifier = Modifier,
 ) {
   Column(modifier = modifier.fillMaxWidth()) {
@@ -140,7 +185,7 @@ fun TagEditorSection(
     )
     Spacer(Modifier.height(6.dp))
 
-    // Quick namespace prefix pills
+    // Quick namespace prefix pills (for creating new namespaced tags)
     Row(
       modifier = Modifier
         .fillMaxWidth()
@@ -185,7 +230,7 @@ fun TagEditorSection(
       singleLine = true,
       placeholder = {
         Text(
-          text = "artist:name char:name tag1 tag2 (space or Enter)",
+          text = "Tag name, alias, or artist:new_name",
           style = MaterialTheme.typography.bodySmall,
         )
       },
@@ -212,6 +257,7 @@ fun TagEditorSection(
           BooruTagChip(
             tag = item.tag,
             count = item.postCount,
+            matchedAlias = item.matchedAlias,
             onClick = { onSelectSuggestion(item.tag) },
           )
         }

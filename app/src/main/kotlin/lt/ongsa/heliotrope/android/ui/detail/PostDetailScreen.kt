@@ -77,11 +77,11 @@ import java.io.File
 import kotlinx.coroutines.launch
 import lt.ongsa.heliotrope.android.data.repository.VaultRepository
 import lt.ongsa.heliotrope.android.domain.model.PostDetail
-import lt.ongsa.heliotrope.android.domain.model.Tag
+import lt.ongsa.heliotrope.android.domain.model.TagEntity
 import lt.ongsa.heliotrope.android.domain.model.TagNamespace
 import lt.ongsa.heliotrope.android.domain.model.TagWithCount
 import lt.ongsa.heliotrope.android.domain.util.normalizeUrl
-import lt.ongsa.heliotrope.android.domain.util.parseTags
+import lt.ongsa.heliotrope.android.domain.util.parseTagInputs
 import lt.ongsa.heliotrope.android.ui.components.BooruTagChip
 import lt.ongsa.heliotrope.android.ui.components.SourcesEditorSection
 import lt.ongsa.heliotrope.android.ui.components.TagEditorSection
@@ -95,7 +95,7 @@ fun PostDetailScreen(
   sha256: String,
   repository: VaultRepository,
   onBack: () -> Unit,
-  onTagClick: (Tag) -> Unit,
+  onTagClick: (TagEntity) -> Unit,
 ) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
@@ -107,7 +107,7 @@ fun PostDetailScreen(
   var showDeleteDialog by remember(sha256) { mutableStateOf(false) }
 
   // Edit buffers
-  var editTags by remember(sha256) { mutableStateOf<List<Tag>>(emptyList()) }
+  var editTags by remember(sha256) { mutableStateOf<List<TagEntity>>(emptyList()) }
   var editTagInput by remember(sha256) { mutableStateOf("") }
   var editTagSuggestions by remember(sha256) { mutableStateOf<List<TagWithCount>>(emptyList()) }
   var editSources by remember(sha256) { mutableStateOf<List<String>>(emptyList()) }
@@ -127,8 +127,9 @@ fun PostDetailScreen(
   LaunchedEffect(editTagInput, editTags, isEditing) {
     if (!isEditing) return@LaunchedEffect
     val token = editTagInput.substringAfterLast(' ').trim()
+    val chosenIds = editTags.map { it.id }.toSet()
     editTagSuggestions = if (token.isNotEmpty()) {
-      repository.suggestTags(token, limit = 12).filter { it.tag !in editTags }
+      repository.suggestTags(token, limit = 12).filter { it.tag.id !in chosenIds }
     } else {
       emptyList()
     }
@@ -195,11 +196,13 @@ fun PostDetailScreen(
     )
   }
 
-  fun commitEditTags() {
-    val parsed = parseTags(editTagInput)
-    if (parsed.isNotEmpty()) {
-      editTags = (editTags + parsed).distinct()
-      editTagInput = ""
+  fun commitEditTags(raw: String = editTagInput) {
+    val parsed = parseTagInputs(raw)
+    if (parsed.isEmpty()) return
+    editTagInput = ""
+    scope.launch {
+      val resolved = parsed.map { repository.resolveOrCreateTag(it) }
+      editTags = (editTags + resolved).distinctBy { it.id }
     }
   }
 
@@ -299,23 +302,17 @@ fun PostDetailScreen(
             suggestions = editTagSuggestions,
             onInputChange = { next ->
               if (next.endsWith(" ") && !next.trimEnd().endsWith(":")) {
-                val parsed = parseTags(next)
-                if (parsed.isNotEmpty()) {
-                  editTags = (editTags + parsed).distinct()
-                  editTagInput = ""
-                } else {
-                  editTagInput = next
-                }
+                commitEditTags(next)
               } else {
                 editTagInput = next
               }
             },
             onCommitInput = { commitEditTags() },
             onSelectSuggestion = { t ->
-              editTags = (editTags + t).distinct()
+              editTags = (editTags + t).distinctBy { it.id }
               editTagInput = ""
             },
-            onRemoveTag = { t -> editTags = editTags - t },
+            onRemoveTag = { t -> editTags = editTags.filterNot { it.id == t.id } },
           )
 
           SourcesEditorSection(
@@ -347,12 +344,16 @@ fun PostDetailScreen(
             }
             Button(
               onClick = {
-                commitEditTags()
+                val pendingTagText = editTagInput
+                editTagInput = ""
                 commitEditSource()
                 scope.launch {
+                  val extra = parseTagInputs(pendingTagText).map { repository.resolveOrCreateTag(it) }
+                  val finalTags = (editTags + extra).distinctBy { it.id }
+                  editTags = finalTags
                   repository.updatePostMetadata(
                     sha256 = current.sha256,
-                    newTags = editTags,
+                    newTags = finalTags,
                     newSources = editSources,
                     newNote = editNote,
                   )

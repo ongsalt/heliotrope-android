@@ -51,6 +51,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,26 +61,29 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import kotlinx.coroutines.launch
 import lt.ongsa.heliotrope.android.data.repository.VaultRepository
 import lt.ongsa.heliotrope.android.domain.model.PostSummary
+import lt.ongsa.heliotrope.android.domain.model.SearchFilter
 import lt.ongsa.heliotrope.android.domain.model.SearchQuery
 import lt.ongsa.heliotrope.android.domain.model.SortOrder
-import lt.ongsa.heliotrope.android.domain.model.Tag
 import lt.ongsa.heliotrope.android.domain.model.TagWithCount
-import lt.ongsa.heliotrope.android.domain.util.parseTags
+import lt.ongsa.heliotrope.android.domain.util.parseTagInputs
 import lt.ongsa.heliotrope.android.ui.components.BooruTagChip
+import lt.ongsa.heliotrope.android.ui.components.SearchFilterChip
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun GalleryScreen(
   repository: VaultRepository,
-  selectedTags: List<Tag>,
-  onSelectedTagsChange: (List<Tag>) -> Unit,
+  activeFilters: List<SearchFilter>,
+  onActiveFiltersChange: (List<SearchFilter>) -> Unit,
   onOpenPost: (String) -> Unit,
   onOpenImport: () -> Unit,
   onOpenTags: () -> Unit,
   onOpenVaultSettings: () -> Unit,
 ) {
+  val scope = rememberCoroutineScope()
   val revision by repository.revision.collectAsState()
   var sortOrder by remember { mutableStateOf(SortOrder.NEWEST) }
   var searchInput by remember { mutableStateOf("") }
@@ -87,27 +91,29 @@ fun GalleryScreen(
   var suggestions by remember { mutableStateOf<List<TagWithCount>>(emptyList()) }
   var isLoaded by remember { mutableStateOf(false) }
 
-  LaunchedEffect(revision, selectedTags, sortOrder) {
-    posts = repository.searchPosts(SearchQuery(requiredTags = selectedTags, sortOrder = sortOrder))
+  LaunchedEffect(revision, activeFilters, sortOrder) {
+    posts = repository.searchPosts(SearchQuery(filters = activeFilters, sortOrder = sortOrder))
     isLoaded = true
   }
 
-  LaunchedEffect(revision, searchInput, selectedTags) {
+  LaunchedEffect(revision, searchInput, activeFilters) {
     val token = searchInput.substringAfterLast(' ').trim()
+    val selectedIds = activeFilters.filterIsInstance<SearchFilter.ByTag>().map { it.tag.id }.toSet()
     suggestions = if (token.isNotEmpty()) {
       repository.suggestTags(token, limit = 15)
-        .filter { it.tag !in selectedTags }
+        .filter { it.tag.id !in selectedIds }
     } else {
       emptyList()
     }
   }
 
-  fun commitSearchInput() {
-    val parsed = parseTags(searchInput)
-    if (parsed.isNotEmpty()) {
-      val merged = (selectedTags + parsed).distinct()
-      onSelectedTagsChange(merged)
-      searchInput = ""
+  fun commitSearchInput(raw: String = searchInput) {
+    val parsedList = parseTagInputs(raw)
+    if (parsedList.isEmpty()) return
+    searchInput = ""
+    scope.launch {
+      val resolved = parsedList.map { repository.resolveSearchFilter(it) }
+      onActiveFiltersChange((activeFilters + resolved).distinct())
     }
   }
 
@@ -157,7 +163,7 @@ fun GalleryScreen(
             )
           }
           IconButton(onClick = onOpenTags) {
-            Icon(Icons.AutoMirrored.Filled.Label, contentDescription = "Browse tags")
+            Icon(Icons.AutoMirrored.Filled.Label, contentDescription = "Browse and manage tags")
           }
           IconButton(onClick = onOpenVaultSettings) {
             Icon(Icons.Default.FolderZip, contentDescription = "Vault export and import")
@@ -180,18 +186,12 @@ fun GalleryScreen(
         .fillMaxSize()
         .padding(innerPadding),
     ) {
-      // Tag search bar
+      // Tag search bar (searches across all namespaces & aliases without requiring prefixes!)
       OutlinedTextField(
         value = searchInput,
         onValueChange = { next ->
-          if (next.endsWith(" ") && next.isNotBlank()) {
-            val parsed = parseTags(next)
-            if (parsed.isNotEmpty()) {
-              onSelectedTagsChange((selectedTags + parsed).distinct())
-              searchInput = ""
-            } else {
-              searchInput = next
-            }
+          if (next.endsWith(" ") && next.isNotBlank() && !next.trimEnd().endsWith(":")) {
+            commitSearchInput(next)
           } else {
             searchInput = next
           }
@@ -202,17 +202,17 @@ fun GalleryScreen(
         singleLine = true,
         placeholder = {
           Text(
-            text = "Search tags (e.g. artist:foo blue_eyes)",
+            text = "Search tags or aliases (no prefix needed)",
             style = MaterialTheme.typography.bodyMedium,
           )
         },
         leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
         trailingIcon = {
-          if (searchInput.isNotEmpty() || selectedTags.isNotEmpty()) {
+          if (searchInput.isNotEmpty() || activeFilters.isNotEmpty()) {
             IconButton(
               onClick = {
                 searchInput = ""
-                onSelectedTagsChange(emptyList())
+                onActiveFiltersChange(emptyList())
               },
             ) {
               Icon(Icons.Default.Close, contentDescription = "Clear search")
@@ -223,7 +223,7 @@ fun GalleryScreen(
         keyboardActions = KeyboardActions(onSearch = { commitSearchInput() }),
       )
 
-      // Autocomplete strip
+      // Autocomplete strip (all namespaces + aliases)
       if (suggestions.isNotEmpty()) {
         Row(
           modifier = Modifier
@@ -236,8 +236,10 @@ fun GalleryScreen(
             BooruTagChip(
               tag = item.tag,
               count = item.postCount,
+              matchedAlias = item.matchedAlias,
               onClick = {
-                onSelectedTagsChange((selectedTags + item.tag).distinct())
+                val filter = SearchFilter.ByTag(item.tag)
+                onActiveFiltersChange((activeFilters + filter).distinct())
                 searchInput = ""
               },
             )
@@ -245,8 +247,8 @@ fun GalleryScreen(
         }
       }
 
-      // Active search tag chips
-      if (selectedTags.isNotEmpty()) {
+      // Active filter chips
+      if (activeFilters.isNotEmpty()) {
         FlowRow(
           modifier = Modifier
             .fillMaxWidth()
@@ -254,10 +256,10 @@ fun GalleryScreen(
           horizontalArrangement = Arrangement.spacedBy(6.dp),
           verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-          selectedTags.forEach { tag ->
-            BooruTagChip(
-              tag = tag,
-              onRemove = { onSelectedTagsChange(selectedTags - tag) },
+          activeFilters.forEach { filter ->
+            SearchFilterChip(
+              filter = filter,
+              onRemove = { onActiveFiltersChange(activeFilters - filter) },
             )
           }
         }
@@ -274,32 +276,32 @@ fun GalleryScreen(
         ) {
           Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
-              text = if (selectedTags.isEmpty()) {
+              text = if (activeFilters.isEmpty()) {
                 "Your local vault is empty"
               } else {
-                "No posts match all selected tags"
+                "No posts match all selected filters"
               },
               style = MaterialTheme.typography.titleMedium,
             )
             Spacer(Modifier.height(8.dp))
             Text(
-              text = if (selectedTags.isEmpty()) {
+              text = if (activeFilters.isEmpty()) {
                 "Tap + to import images manually or share a Twitter/X link directly into Heliotrope."
               } else {
-                "Try removing a tag chip to broaden the search."
+                "Try removing a filter chip to broaden the search."
               },
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(16.dp))
-            if (selectedTags.isEmpty()) {
+            if (activeFilters.isEmpty()) {
               Button(onClick = onOpenImport) {
                 Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
                 Text("Import Images")
               }
             } else {
-              OutlinedButton(onClick = { onSelectedTagsChange(emptyList()) }) {
+              OutlinedButton(onClick = { onActiveFiltersChange(emptyList()) }) {
                 Text("Clear Filter")
               }
             }
@@ -335,7 +337,6 @@ fun GalleryScreen(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
               )
-              // Subtle format micro-badge in bottom-right
               Surface(
                 color = Color.Black.copy(alpha = 0.55f),
                 shape = RoundedCornerShape(4.dp),
