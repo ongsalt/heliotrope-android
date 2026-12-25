@@ -309,8 +309,9 @@ fun PostDetailScreen(
             },
             onCommitInput = { commitEditTags() },
             onSelectSuggestion = { t ->
-              editTags = (editTags + t).distinctBy { it.id }
               editTagInput = ""
+              editTagSuggestions = emptyList()
+              editTags = (editTags + t).distinctBy { it.id }
             },
             onRemoveTag = { t -> editTags = editTags.filterNot { it.id == t.id } },
           )

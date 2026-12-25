@@ -535,8 +535,9 @@ fun ImportScreen(
         },
         onCommitInput = { commitTagInput() },
         onSelectSuggestion = { chosen ->
-          tags = (tags + chosen).distinctBy { it.id }
           tagInput = ""
+          tagSuggestions = emptyList()
+          tags = (tags + chosen).distinctBy { it.id }
         },
         onRemoveTag = { t -> tags = tags.filterNot { it.id == t.id } },
       )

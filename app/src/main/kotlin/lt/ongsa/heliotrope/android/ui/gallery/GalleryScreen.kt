@@ -2,7 +2,6 @@ package lt.ongsa.heliotrope.android.ui.gallery
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,7 +20,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -60,6 +58,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.launch
 import lt.ongsa.heliotrope.android.data.repository.VaultRepository
@@ -69,8 +68,8 @@ import lt.ongsa.heliotrope.android.domain.model.SearchQuery
 import lt.ongsa.heliotrope.android.domain.model.SortOrder
 import lt.ongsa.heliotrope.android.domain.model.TagWithCount
 import lt.ongsa.heliotrope.android.domain.util.parseTagInputs
-import lt.ongsa.heliotrope.android.ui.components.BooruTagChip
 import lt.ongsa.heliotrope.android.ui.components.SearchFilterChip
+import lt.ongsa.heliotrope.android.ui.components.TagSuggestionsDropdown
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -111,6 +110,7 @@ fun GalleryScreen(
     val parsedList = parseTagInputs(raw)
     if (parsedList.isEmpty()) return
     searchInput = ""
+    suggestions = emptyList()
     scope.launch {
       val resolved = parsedList.map { repository.resolveSearchFilter(it) }
       onActiveFiltersChange((activeFilters + resolved).distinct())
@@ -212,6 +212,7 @@ fun GalleryScreen(
             IconButton(
               onClick = {
                 searchInput = ""
+                suggestions = emptyList()
                 onActiveFiltersChange(emptyList())
               },
             ) {
@@ -223,137 +224,139 @@ fun GalleryScreen(
         keyboardActions = KeyboardActions(onSearch = { commitSearchInput() }),
       )
 
-      // Autocomplete strip (all namespaces + aliases)
-      if (suggestions.isNotEmpty()) {
-        Row(
-          modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 12.dp, vertical = 4.dp),
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-          suggestions.forEach { item ->
-            BooruTagChip(
-              tag = item.tag,
-              count = item.postCount,
-              matchedAlias = item.matchedAlias,
-              onClick = {
-                val filter = SearchFilter.ByTag(item.tag)
-                onActiveFiltersChange((activeFilters + filter).distinct())
-                searchInput = ""
-              },
-            )
-          }
-        }
-      }
-
-      // Active filter chips
-      if (activeFilters.isNotEmpty()) {
-        FlowRow(
-          modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 4.dp),
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
-          verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-          activeFilters.forEach { filter ->
-            SearchFilterChip(
-              filter = filter,
-              onRemove = { onActiveFiltersChange(activeFilters - filter) },
-            )
-          }
-        }
-      }
-
-      Spacer(Modifier.height(4.dp))
-
-      if (isLoaded && posts.isEmpty()) {
-        Box(
-          modifier = Modifier
-            .fillMaxSize()
-            .padding(24.dp),
-          contentAlignment = Alignment.Center,
-        ) {
-          Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(
-              text = if (activeFilters.isEmpty()) {
-                "Your local vault is empty"
-              } else {
-                "No posts match all selected filters"
-              },
-              style = MaterialTheme.typography.titleMedium,
-            )
-            Spacer(Modifier.height(8.dp))
-            Text(
-              text = if (activeFilters.isEmpty()) {
-                "Tap + to import images manually or share a Twitter/X link directly into Heliotrope."
-              } else {
-                "Try removing a filter chip to broaden the search."
-              },
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(16.dp))
-            if (activeFilters.isEmpty()) {
-              Button(onClick = onOpenImport) {
-                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Import Images")
-              }
-            } else {
-              OutlinedButton(onClick = { onActiveFiltersChange(emptyList()) }) {
-                Text("Clear Filter")
-              }
-            }
-          }
-        }
-      } else {
-        LazyVerticalGrid(
-          columns = GridCells.Fixed(3),
-          modifier = Modifier.fillMaxSize(),
-          contentPadding = PaddingValues(
-            start = 2.dp,
-            end = 2.dp,
-            top = 2.dp,
-            bottom = 88.dp,
-          ),
-          horizontalArrangement = Arrangement.spacedBy(2.dp),
-          verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-          items(posts, key = { it.sha256 }) { post ->
-            val file = remember(post.sha256, post.extension) {
-              repository.mediaFileFor(post.sha256, post.extension)
-            }
-            Box(
+      // Overlay Box: autocomplete floats over active chips & gallery grid with ZERO layout shift.
+      Box(
+        modifier = Modifier
+          .weight(1f)
+          .fillMaxWidth(),
+      ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+          // Active selected filter pills
+          if (activeFilters.isNotEmpty()) {
+            FlowRow(
               modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(1f)
-                .background(MaterialTheme.colorScheme.surfaceVariant)
-                .clickable { onOpenPost(post.sha256) },
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
+              verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-              AsyncImage(
-                model = file,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-              )
-              Surface(
-                color = Color.Black.copy(alpha = 0.55f),
-                shape = RoundedCornerShape(4.dp),
-                modifier = Modifier
-                  .align(Alignment.BottomEnd)
-                  .padding(4.dp),
-              ) {
-                Text(
-                  text = post.extension.uppercase(),
-                  style = MaterialTheme.typography.labelSmall,
-                  fontFamily = FontFamily.Monospace,
-                  color = Color.White.copy(alpha = 0.85f),
-                  modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+              activeFilters.forEach { filter ->
+                SearchFilterChip(
+                  filter = filter,
+                  onRemove = { onActiveFiltersChange(activeFilters - filter) },
                 )
               }
             }
           }
+
+          Spacer(Modifier.height(4.dp))
+
+          if (isLoaded && posts.isEmpty()) {
+            Box(
+              modifier = Modifier
+                .fillMaxSize()
+                .padding(24.dp),
+              contentAlignment = Alignment.Center,
+            ) {
+              Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                  text = if (activeFilters.isEmpty()) {
+                    "Your local vault is empty"
+                  } else {
+                    "No posts match all selected filters"
+                  },
+                  style = MaterialTheme.typography.titleMedium,
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                  text = if (activeFilters.isEmpty()) {
+                    "Tap + to import images manually or share a Twitter/X link directly into Heliotrope."
+                  } else {
+                    "Try removing a filter chip to broaden the search."
+                  },
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(16.dp))
+                if (activeFilters.isEmpty()) {
+                  Button(onClick = onOpenImport) {
+                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Import Images")
+                  }
+                } else {
+                  OutlinedButton(onClick = { onActiveFiltersChange(emptyList()) }) {
+                    Text("Clear Filter")
+                  }
+                }
+              }
+            }
+          } else {
+            LazyVerticalGrid(
+              columns = GridCells.Fixed(3),
+              modifier = Modifier.fillMaxSize(),
+              contentPadding = PaddingValues(
+                start = 2.dp,
+                end = 2.dp,
+                top = 2.dp,
+                bottom = 88.dp,
+              ),
+              horizontalArrangement = Arrangement.spacedBy(2.dp),
+              verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+              items(posts, key = { it.sha256 }) { post ->
+                val file = remember(post.sha256, post.extension) {
+                  repository.mediaFileFor(post.sha256, post.extension)
+                }
+                Box(
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(1f)
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .clickable { onOpenPost(post.sha256) },
+                ) {
+                  AsyncImage(
+                    model = file,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                  )
+                  Surface(
+                    color = Color.Black.copy(alpha = 0.55f),
+                    shape = RoundedCornerShape(4.dp),
+                    modifier = Modifier
+                      .align(Alignment.BottomEnd)
+                      .padding(4.dp),
+                  ) {
+                    Text(
+                      text = post.extension.uppercase(),
+                      style = MaterialTheme.typography.labelSmall,
+                      fontFamily = FontFamily.Monospace,
+                      color = Color.White.copy(alpha = 0.85f),
+                      modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                    )
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        if (searchInput.isNotBlank() && suggestions.isNotEmpty()) {
+          TagSuggestionsDropdown(
+            suggestions = suggestions,
+            onSelect = { chosen ->
+              // Synchronously clear input + suggestions so the dropdown vanishes in 1 frame with zero flicker.
+              searchInput = ""
+              suggestions = emptyList()
+              val filter = SearchFilter.ByTag(chosen)
+              onActiveFiltersChange((activeFilters + filter).distinct())
+            },
+            modifier = Modifier
+              .align(Alignment.TopCenter)
+              .padding(horizontal = 12.dp)
+              .zIndex(10f),
+          )
         }
       }
     }

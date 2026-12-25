@@ -1,9 +1,11 @@
 package lt.ongsa.heliotrope.android.ui.components
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -11,13 +13,16 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
@@ -25,6 +30,7 @@ import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -32,13 +38,24 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -65,12 +82,15 @@ fun formatByteSize(bytes: Long): String {
 fun formatTimestamp(millis: Long): String =
   if (millis <= 0L) "-" else timestampFormatter.format(Instant.ofEpochMilli(millis))
 
+/**
+ * Committed / selected tag pill (applied filter or tag attached to a post).
+ * Uses a solid tinted pill + crisp border so it stands apart clearly from autocomplete rows.
+ */
 @Composable
 fun BooruTagChip(
   tag: TagEntity,
   modifier: Modifier = Modifier,
   count: Int? = null,
-  matchedAlias: String? = null,
   onClick: (() -> Unit)? = null,
   onRemove: (() -> Unit)? = null,
 ) {
@@ -81,20 +101,20 @@ fun BooruTagChip(
     modifier = modifier.then(
       if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier,
     ),
-    shape = RoundedCornerShape(6.dp),
+    shape = RoundedCornerShape(999.dp),
     color = container,
-    border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
+    border = BorderStroke(1.5.dp, accent.copy(alpha = 0.7f)),
   ) {
     Row(
-      modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+      modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
       verticalAlignment = Alignment.CenterVertically,
     ) {
       Text(
-        text = if (matchedAlias != null) "${tag.displayText} (≈$matchedAlias)" else tag.displayText,
+        text = tag.displayText,
         color = accent,
         style = MaterialTheme.typography.labelMedium,
         fontFamily = FontFamily.Monospace,
-        fontWeight = FontWeight.Medium,
+        fontWeight = FontWeight.SemiBold,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
       )
@@ -102,19 +122,19 @@ fun BooruTagChip(
         Spacer(Modifier.width(5.dp))
         Text(
           text = count.toString(),
-          color = accent.copy(alpha = 0.72f),
+          color = accent.copy(alpha = 0.75f),
           style = MaterialTheme.typography.labelSmall,
           fontFamily = FontFamily.Monospace,
         )
       }
       if (onRemove != null) {
-        Spacer(Modifier.width(4.dp))
+        Spacer(Modifier.width(5.dp))
         Icon(
           imageVector = Icons.Default.Close,
           contentDescription = "Remove ${tag.displayText}",
           tint = accent,
           modifier = Modifier
-            .size(14.dp)
+            .size(15.dp)
             .clickable(onClick = onRemove),
         )
       }
@@ -138,15 +158,15 @@ fun SearchFilterChip(
       val container = if (filter.namespace != null) {
         tagContainerColor(filter.namespace)
       } else {
-        MaterialTheme.colorScheme.surfaceVariant
+        MaterialTheme.colorScheme.secondaryContainer
       }
       Surface(
-        shape = RoundedCornerShape(6.dp),
+        shape = RoundedCornerShape(999.dp),
         color = container,
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
+        border = BorderStroke(1.5.dp, accent.copy(alpha = 0.7f)),
       ) {
         Row(
-          modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+          modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
           verticalAlignment = Alignment.CenterVertically,
         ) {
           Text(
@@ -154,19 +174,110 @@ fun SearchFilterChip(
             color = accent,
             style = MaterialTheme.typography.labelMedium,
             fontFamily = FontFamily.Monospace,
-            fontWeight = FontWeight.Medium,
+            fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
           )
-          Spacer(Modifier.width(4.dp))
+          Spacer(Modifier.width(5.dp))
           Icon(
             imageVector = Icons.Default.Close,
             contentDescription = "Remove ${filter.displayText}",
             tint = accent,
             modifier = Modifier
-              .size(14.dp)
+              .size(15.dp)
               .clickable(onClick = onRemove),
           )
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Floating vertical autocomplete suggestion list. Visually distinct from committed tag pills
+ * (elevated surface card + colored namespace dot + alias hint + post count + add icon) and
+ * rendered as an overlay so selecting a suggestion never shifts the underlying layout.
+ */
+@Composable
+fun TagSuggestionsDropdown(
+  suggestions: List<TagWithCount>,
+  onSelect: (TagEntity) -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  Surface(
+    modifier = modifier.fillMaxWidth(),
+    shape = RoundedCornerShape(10.dp),
+    color = MaterialTheme.colorScheme.surface,
+    tonalElevation = 6.dp,
+    shadowElevation = 8.dp,
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)),
+  ) {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .heightIn(max = 240.dp)
+        .verticalScroll(rememberScrollState()),
+    ) {
+      Text(
+        text = "Suggested tags",
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+      )
+      HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+      suggestions.forEachIndexed { idx, item ->
+        val accent = tagAccentColor(item.tag.namespace)
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onSelect(item.tag) }
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Box(
+            modifier = Modifier
+              .size(8.dp)
+              .clip(CircleShape)
+              .background(accent),
+          )
+          Spacer(Modifier.width(10.dp))
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              text = item.tag.displayText,
+              style = MaterialTheme.typography.bodyMedium,
+              fontFamily = FontFamily.Monospace,
+              color = MaterialTheme.colorScheme.onSurface,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+            if (item.matchedAlias != null) {
+              Text(
+                text = "alias: ${item.matchedAlias}",
+                style = MaterialTheme.typography.labelSmall,
+                fontFamily = FontFamily.Monospace,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+          }
+          Spacer(Modifier.width(8.dp))
+          Text(
+            text = item.postCount.toString(),
+            style = MaterialTheme.typography.labelSmall,
+            fontFamily = FontFamily.Monospace,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          Spacer(Modifier.width(8.dp))
+          Icon(
+            imageVector = Icons.Default.Add,
+            contentDescription = "Add ${item.tag.displayText}",
+            tint = accent,
+            modifier = Modifier.size(16.dp),
+          )
+        }
+        if (idx < suggestions.lastIndex) {
+          HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.18f))
         }
       }
     }
@@ -185,6 +296,9 @@ fun TagEditorSection(
   onRemoveTag: (TagEntity) -> Unit,
   modifier: Modifier = Modifier,
 ) {
+  val density = LocalDensity.current
+  var fieldSize by remember { mutableStateOf(IntSize.Zero) }
+
   Column(modifier = modifier.fillMaxWidth()) {
     Text(
       text = "Tags",
@@ -231,42 +345,41 @@ fun TagEditorSection(
 
     Spacer(Modifier.height(8.dp))
 
-    OutlinedTextField(
-      value = inputText,
-      onValueChange = onInputChange,
-      modifier = Modifier.fillMaxWidth(),
-      singleLine = true,
-      placeholder = {
-        Text(
-          text = "Tag name, alias, or artist:new_name",
-          style = MaterialTheme.typography.bodySmall,
-        )
-      },
-      trailingIcon = {
-        if (inputText.isNotBlank()) {
-          IconButton(onClick = onCommitInput) {
-            Icon(Icons.Default.Add, contentDescription = "Add tags")
-          }
-        }
-      },
-      keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-      keyboardActions = KeyboardActions(onDone = { onCommitInput() }),
-    )
-
-    if (suggestions.isNotEmpty() && inputText.isNotBlank()) {
-      Spacer(Modifier.height(6.dp))
-      Row(
+    Box(modifier = Modifier.fillMaxWidth()) {
+      OutlinedTextField(
+        value = inputText,
+        onValueChange = onInputChange,
         modifier = Modifier
           .fillMaxWidth()
-          .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-      ) {
-        suggestions.take(10).forEach { item ->
-          BooruTagChip(
-            tag = item.tag,
-            count = item.postCount,
-            matchedAlias = item.matchedAlias,
-            onClick = { onSelectSuggestion(item.tag) },
+          .onGloballyPositioned { coords -> fieldSize = coords.size },
+        singleLine = true,
+        placeholder = {
+          Text(
+            text = "Tag name, alias, or artist:new_name",
+            style = MaterialTheme.typography.bodySmall,
+          )
+        },
+        trailingIcon = {
+          if (inputText.isNotBlank()) {
+            IconButton(onClick = onCommitInput) {
+              Icon(Icons.Default.Add, contentDescription = "Add tags")
+            }
+          }
+        },
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+        keyboardActions = KeyboardActions(onDone = { onCommitInput() }),
+      )
+
+      if (suggestions.isNotEmpty() && inputText.isNotBlank() && fieldSize.width > 0) {
+        Popup(
+          alignment = Alignment.TopStart,
+          offset = IntOffset(0, fieldSize.height + with(density) { 4.dp.roundToPx() }),
+          properties = PopupProperties(focusable = false),
+        ) {
+          TagSuggestionsDropdown(
+            suggestions = suggestions.take(10),
+            onSelect = onSelectSuggestion,
+            modifier = Modifier.width(with(density) { fieldSize.width.toDp() }),
           )
         }
       }
