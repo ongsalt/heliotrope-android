@@ -10,7 +10,7 @@ import lt.ongsa.heliotrope.android.data.remote.TweetBackend
 import lt.ongsa.heliotrope.android.data.remote.TwitterSourceExtractor
 import lt.ongsa.heliotrope.android.data.remote.parseFxTwitterResponse
 import lt.ongsa.heliotrope.android.data.remote.parseVxTwitterResponse
-import lt.ongsa.heliotrope.android.domain.model.Tag
+import lt.ongsa.heliotrope.android.domain.model.ParsedTagInput
 import lt.ongsa.heliotrope.android.domain.model.TagNamespace
 import lt.ongsa.heliotrope.android.domain.util.TweetRef
 import org.junit.Assert.assertEquals
@@ -39,7 +39,7 @@ class SourceExtractorTest {
     assertEquals(ExtractionStatus.OK, res.status)
     assertEquals("vxtwitter", res.backendName)
     assertEquals(listOf("https://x.com/Maker_Art/status/555"), res.canonicalSources)
-    assertEquals(listOf(Tag(TagNamespace.ARTIST, "maker_art")), res.suggestedTags)
+    assertEquals(listOf(ParsedTagInput(TagNamespace.ARTIST, "maker_art")), res.suggestedTags)
     assertEquals("New sketch!", res.note)
     assertTrue(res.hasUnsupportedMedia)
     assertEquals(1, res.images.size)
@@ -115,7 +115,7 @@ class SourceExtractorTest {
         backendName = "pixiv_stub",
         status = ExtractionStatus.OK,
         canonicalSources = listOf(input),
-        suggestedTags = listOf(Tag(TagNamespace.ARTIST, "pixiv_user")),
+        suggestedTags = listOf(ParsedTagInput(TagNamespace.ARTIST, "pixiv_user")),
         images = listOf(
           RemoteImageCandidate(
             index = 0,

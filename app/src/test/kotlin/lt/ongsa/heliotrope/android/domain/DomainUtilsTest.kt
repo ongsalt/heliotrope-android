@@ -1,43 +1,49 @@
 package lt.ongsa.heliotrope.android.domain
 
 import java.nio.ByteBuffer
-import lt.ongsa.heliotrope.android.domain.model.Tag
+import lt.ongsa.heliotrope.android.domain.model.ParsedTagInput
 import lt.ongsa.heliotrope.android.domain.model.TagNamespace
 import lt.ongsa.heliotrope.android.domain.util.ImageDimensions
 import lt.ongsa.heliotrope.android.domain.util.detectMimeFromBytes
 import lt.ongsa.heliotrope.android.domain.util.extractUrlsFromText
 import lt.ongsa.heliotrope.android.domain.util.nextUlid
 import lt.ongsa.heliotrope.android.domain.util.normalizeUrl
-import lt.ongsa.heliotrope.android.domain.util.parseTag
-import lt.ongsa.heliotrope.android.domain.util.parseTags
+import lt.ongsa.heliotrope.android.domain.util.parseTagInput
+import lt.ongsa.heliotrope.android.domain.util.parseTagInputs
 import lt.ongsa.heliotrope.android.domain.util.parseTweetRef
 import lt.ongsa.heliotrope.android.domain.util.probeImageDimensions
 import lt.ongsa.heliotrope.android.domain.util.suggestArtistTagFromUrl
 import lt.ongsa.heliotrope.android.domain.util.toOrigTwimgUrl
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DomainUtilsTest {
   @Test
-  fun parseTagSupportsNamespacesShorthandsAndNormalization() {
-    assertEquals(Tag(TagNamespace.ARTIST, "mika_pikazo"), parseTag("Artist:Mika Pikazo"))
-    assertEquals(Tag(TagNamespace.ARTIST, "mika_pikazo"), parseTag("art:mika__pikazo"))
-    assertEquals(Tag(TagNamespace.CHARACTER, "hatsune_miku"), parseTag("char:Hatsune Miku"))
-    assertEquals(Tag(TagNamespace.COPYRIGHT, "vocaloid"), parseTag("copy:Vocaloid"))
-    assertEquals(Tag(TagNamespace.META, "highres"), parseTag("meta:HIGHRES"))
-    assertEquals(Tag(TagNamespace.GENERAL, "blue_eyes"), parseTag("Blue_Eyes"))
+  fun parseTagInputPreservesExplicitVsImplicitNamespace() {
+    assertEquals(ParsedTagInput(TagNamespace.ARTIST, "mika_pikazo"), parseTagInput("Artist:Mika Pikazo"))
+    assertEquals(ParsedTagInput(TagNamespace.ARTIST, "mika_pikazo"), parseTagInput("art:mika__pikazo"))
+    assertEquals(ParsedTagInput(TagNamespace.CHARACTER, "hatsune_miku"), parseTagInput("char:Hatsune Miku"))
+    assertEquals(ParsedTagInput(TagNamespace.COPYRIGHT, "vocaloid"), parseTagInput("copy:Vocaloid"))
+    assertEquals(ParsedTagInput(TagNamespace.META, "highres"), parseTagInput("meta:HIGHRES"))
+
+    val bare = parseTagInput("Blue_Eyes")
+    assertNotNull(bare)
+    assertNull(bare!!.explicitNamespace)
+    assertEquals("blue_eyes", bare.name)
+    assertEquals(TagNamespace.GENERAL, bare.effectiveNamespace)
   }
 
   @Test
-  fun parseTagsDeduplicatesAndPreservesOrder() {
-    val parsed = parseTags("art:alice, blue_eyes   artist:alice   char:bob")
+  fun parseTagInputsDeduplicatesAndPreservesOrder() {
+    val parsed = parseTagInputs("art:alice, blue_eyes   artist:alice   char:bob")
     assertEquals(
       listOf(
-        Tag(TagNamespace.ARTIST, "alice"),
-        Tag(TagNamespace.GENERAL, "blue_eyes"),
-        Tag(TagNamespace.CHARACTER, "bob"),
+        ParsedTagInput(TagNamespace.ARTIST, "alice"),
+        ParsedTagInput(null, "blue_eyes"),
+        ParsedTagInput(TagNamespace.CHARACTER, "bob"),
       ),
       parsed,
     )
@@ -53,7 +59,7 @@ class DomainUtilsTest {
     assertNotNull(ref)
     assertEquals("1842123456789", ref!!.tweetId)
     assertEquals("Some_Artist", ref.username)
-    assertEquals(Tag(TagNamespace.ARTIST, "some_artist"), suggestArtistTagFromUrl(shareText))
+    assertEquals(ParsedTagInput(TagNamespace.ARTIST, "some_artist"), suggestArtistTagFromUrl(shareText))
 
     val pixiv = normalizeUrl("https://www.pixiv.net/en/artworks/12345?utm_source=twitter&p=2")
     assertEquals("https://www.pixiv.net/en/artworks/12345?p=2", pixiv)
@@ -86,11 +92,11 @@ class DomainUtilsTest {
 
     val jpgBuf = ByteBuffer.allocate(15)
       .put(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xC0.toByte()))
-      .putShort(9) // segment length
-      .put(8) // precision
-      .putShort(720) // height
-      .putShort(1280) // width
-      .put(1) // components
+      .putShort(9)
+      .put(8)
+      .putShort(720)
+      .putShort(1280)
+      .put(1)
       .put(byteArrayOf(0xFF.toByte(), 0xD9.toByte()))
       .array()
 

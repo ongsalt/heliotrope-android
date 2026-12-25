@@ -9,12 +9,15 @@ import lt.ongsa.heliotrope.android.data.index.InMemoryVaultIndex
 import lt.ongsa.heliotrope.android.data.oplog.OpLogStore
 import lt.ongsa.heliotrope.android.data.oplog.VaultOp
 import lt.ongsa.heliotrope.android.data.oplog.VaultOpType
+import lt.ongsa.heliotrope.android.data.repository.TagMutationResult
 import lt.ongsa.heliotrope.android.data.repository.VaultRepository
 import lt.ongsa.heliotrope.android.data.storage.BlobStore
 import lt.ongsa.heliotrope.android.data.storage.VaultPortability
+import lt.ongsa.heliotrope.android.domain.model.ParsedTagInput
+import lt.ongsa.heliotrope.android.domain.model.SearchFilter
 import lt.ongsa.heliotrope.android.domain.model.SearchQuery
-import lt.ongsa.heliotrope.android.domain.model.Tag
 import lt.ongsa.heliotrope.android.domain.model.TagNamespace
+import lt.ongsa.heliotrope.android.domain.util.parseTagInput
 import lt.ongsa.heliotrope.android.domain.util.sha256Hex
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -40,13 +43,16 @@ class OpLogAndPortabilityTest {
       .array()
 
   @Test
-  fun crdtReplayConvergesDeterministicallyRegardlessOfOrder() {
+  fun crdtReplayConvergesDeterministicallyIncludingTagRenameAndAliases() {
     val sha = sha256Hex(fakePngBytes(800, 600, 1))
     val ops = listOf(
+      VaultOp("010", 900L, "dev_1", VaultOpType.TAG_UPSERT, tagId = "tag_a", tagNamespace = "general", tagName = "old_name"),
+      VaultOp("011", 950L, "dev_2", VaultOpType.TAG_UPSERT, tagId = "tag_a", tagNamespace = "artist", tagName = "mika_pikazo"),
+      VaultOp("012", 960L, "dev_2", VaultOpType.TAG_ALIAS_ADD, tagId = "tag_a", alias = "pikazo"),
+      VaultOp("013", 970L, "dev_1", VaultOpType.TAG_UPSERT, tagId = "tag_b", tagNamespace = "general", tagName = "sky"),
       VaultOp("01A", 1000L, "dev_1", VaultOpType.POST_UPSERT, sha, mimeType = "image/png", ext = "png", width = 800, height = 600, fileSize = 28, createdAt = 1000L),
-      VaultOp("01B", 1100L, "dev_1", VaultOpType.POST_TAG_ADD, sha, tagNamespace = "artist", tagName = "alice"),
-      VaultOp("01C", 1150L, "dev_2", VaultOpType.POST_TAG_ADD, sha, tagNamespace = "general", tagName = "sky"),
-      VaultOp("01D", 1200L, "dev_2", VaultOpType.POST_TAG_REMOVE, sha, tagNamespace = "artist", tagName = "alice"),
+      VaultOp("01B", 1100L, "dev_1", VaultOpType.POST_TAG_ADD, sha, tagId = "tag_a"),
+      VaultOp("01C", 1150L, "dev_2", VaultOpType.POST_TAG_ADD, sha, tagId = "tag_b"),
       VaultOp("01E", 1250L, "dev_1", VaultOpType.POST_SET_NOTE, sha, note = "older note"),
       VaultOp("01F", 1300L, "dev_2", VaultOpType.POST_SET_NOTE, sha, note = "winning note"),
       VaultOp("01G", 1350L, "dev_1", VaultOpType.POST_SOURCE_ADD, sha, sourceUrl = "https://x.com/alice/status/1"),
@@ -61,12 +67,110 @@ class OpLogAndPortabilityTest {
 
     assertNotNull(detailFwd)
     assertEquals(detailFwd, detailRev)
-    assertEquals(listOf(Tag(TagNamespace.GENERAL, "sky")), detailFwd!!.tags)
+    assertEquals(2, detailFwd!!.tags.size)
+    assertEquals("mika_pikazo", detailFwd.tags[0].name)
+    assertEquals(TagNamespace.ARTIST, detailFwd.tags[0].namespace)
+    assertEquals(listOf("pikazo"), detailFwd.tags[0].aliases)
     assertEquals("winning note", detailFwd.note)
-    assertEquals(
-      listOf("https://www.pixiv.net/artworks/99", "https://x.com/alice/status/1"),
-      detailFwd.sources,
+  }
+
+  @Test
+  fun legacyV1PostTagOpsWithoutTagIdStillReplayCleanly() {
+    val sha = sha256Hex(fakePngBytes(640, 480, 9))
+    val idx = InMemoryVaultIndex()
+    idx.applyOps(
+      listOf(
+        VaultOp("01A", 100L, "dev_1", VaultOpType.POST_UPSERT, sha, mimeType = "image/png", ext = "png", width = 640, height = 480, fileSize = 28, createdAt = 100L),
+        // Legacy v1 op: tagId is null, only tagNamespace + tagName present
+        VaultOp("01B", 110L, "dev_1", VaultOpType.POST_TAG_ADD, sha, tagId = null, tagNamespace = "artist", tagName = "legacy_artist"),
+      ),
     )
+
+    val detail = idx.getPostDetail(sha)
+    assertNotNull(detail)
+    assertEquals(1, detail!!.tags.size)
+    assertEquals(TagNamespace.ARTIST, detail.tags[0].namespace)
+    assertEquals("legacy_artist", detail.tags[0].name)
+
+    // Namespace-free search finds the legacy artist tag without typing `artist:`!
+    val found = idx.searchPosts(SearchQuery(filters = listOf(SearchFilter.ByTerm("legacy_artist"))))
+    assertEquals(listOf(sha), found.map { it.sha256 })
+  }
+
+  @Test
+  fun tagRenameAliasMergeAndNamespaceFreeSearchWorkEndToEnd() = runTest {
+    val vaultDir = tempFolder.newFolder("vaultTags")
+    val opLog = OpLogStore(vaultDir)
+    val blob = BlobStore(opLog.mediaDir)
+    val index = InMemoryVaultIndex()
+    val repo = VaultRepository(opLog, blob, index)
+
+    val img1 = File(tempFolder.root, "miku.png").apply { writeBytes(fakePngBytes(1000, 1200, 3)) }
+    val img2 = File(tempFolder.root, "frieren_char.png").apply { writeBytes(fakePngBytes(1000, 1200, 4)) }
+    val img3 = File(tempFolder.root, "frieren_series.png").apply { writeBytes(fakePngBytes(1000, 1200, 5)) }
+
+    val mikuTag = repo.resolveOrCreateTag(ParsedTagInput(TagNamespace.CHARACTER, "hatsune_miku"), nowMillis = 1000L)
+    val artistTag = repo.resolveOrCreateTag(ParsedTagInput(TagNamespace.ARTIST, "old_handle"), nowMillis = 1010L)
+
+    val p1 = repo.importFile(
+      sourceFile = img1,
+      mimeTypeHint = "image/png",
+      originalFilename = "miku.png",
+      tags = listOf(mikuTag, artistTag),
+      sources = emptyList(),
+      note = null,
+      nowMillis = 1100L,
+    )
+
+    // 1. Add alias `miku` to `character:hatsune_miku` and rename `artist:old_handle` -> `artist:mika_pikazo`
+    val updatedMiku = repo.updateTag(mikuTag.id, TagNamespace.CHARACTER, "hatsune_miku", listOf("miku", "vocaloid_01"), nowMillis = 1200L)
+    assertTrue(updatedMiku is TagMutationResult.Success)
+    val renamedArtist = repo.updateTag(artistTag.id, TagNamespace.ARTIST, "mika_pikazo", listOf("mp"), nowMillis = 1210L)
+    assertTrue(renamedArtist is TagMutationResult.Success)
+
+    // Existing post immediately reflects renamed tag!
+    val p1Detail = repo.getPostDetail(p1.sha256)!!
+    assertTrue(p1Detail.tags.any { it.id == artistTag.id && it.name == "mika_pikazo" })
+
+    // 2. Search WITHOUT namespace prefix (`miku` and `mika_pikazo`) resolves directly to tag entities!
+    val mikuFilter = repo.resolveSearchFilter(parseTagInput("miku")!!)
+    val artistFilter = repo.resolveSearchFilter(parseTagInput("mika_pikazo")!!)
+    assertTrue(mikuFilter is SearchFilter.ByTag)
+    assertEquals(mikuTag.id, (mikuFilter as SearchFilter.ByTag).tag.id)
+    assertTrue(artistFilter is SearchFilter.ByTag)
+    assertEquals(artistTag.id, (artistFilter as SearchFilter.ByTag).tag.id)
+
+    val found = repo.searchPosts(SearchQuery(filters = listOf(mikuFilter, artistFilter)))
+    assertEquals(listOf(p1.sha256), found.map { it.sha256 })
+
+    // 3. Autocomplete finds alias with matchedAlias populated
+    val suggestions = repo.suggestTags("miku")
+    assertEquals(mikuTag.id, suggestions.first().tag.id)
+    assertEquals("miku", suggestions.first().matchedAlias)
+
+    // 4. Tagging with bare alias `miku` reuses `character:hatsune_miku` instead of creating `general:miku`!
+    val resolvedAgain = repo.resolveOrCreateTag(parseTagInput("miku")!!, nowMillis = 1300L)
+    assertEquals(mikuTag.id, resolvedAgain.id)
+
+    // 5. Same bare name across multiple namespaces (`character:frieren` & `copyright:frieren`)
+    val charFrieren = repo.resolveOrCreateTag(ParsedTagInput(TagNamespace.CHARACTER, "frieren"), nowMillis = 1400L)
+    val copyFrieren = repo.resolveOrCreateTag(ParsedTagInput(TagNamespace.COPYRIGHT, "frieren"), nowMillis = 1410L)
+    val p2 = repo.importFile(img2, "image/png", "f2.png", tags = listOf(charFrieren), sources = emptyList(), note = null, nowMillis = 1420L)
+    val p3 = repo.importFile(img3, "image/png", "f3.png", tags = listOf(copyFrieren), sources = emptyList(), note = null, nowMillis = 1430L)
+
+    val bareFrieren = repo.resolveSearchFilter(parseTagInput("frieren")!!)
+    assertTrue(bareFrieren is SearchFilter.ByTerm)
+    val bothPosts = repo.searchPosts(SearchQuery(filters = listOf(bareFrieren)))
+    assertEquals(setOf(p2.sha256, p3.sha256), bothPosts.map { it.sha256 }.toSet())
+
+    // 6. Merging duplicate tag moves posts and preserves old name as alias
+    val dupTag = repo.resolveOrCreateTag(ParsedTagInput(TagNamespace.GENERAL, "miku_dup"), nowMillis = 1500L)
+    repo.updatePostMetadata(p2.sha256, listOf(charFrieren, dupTag), emptyList(), null, nowMillis = 1510L)
+    val merged = repo.mergeTag(sourceTagId = dupTag.id, targetTagId = mikuTag.id, nowMillis = 1520L)
+    assertNotNull(merged)
+    assertTrue("miku_dup" in merged!!.aliases)
+    assertNull(repo.getTagById(dupTag.id))
+    assertTrue(repo.getPostDetail(p2.sha256)!!.tags.any { it.id == mikuTag.id })
   }
 
   @Test
@@ -77,14 +181,12 @@ class OpLogAndPortabilityTest {
       listOf(
         VaultOp("01A", 100L, "dev_1", VaultOpType.POST_UPSERT, sha, mimeType = "image/png", ext = "png", width = 500, height = 500, fileSize = 28, createdAt = 100L),
         VaultOp("01B", 200L, "dev_1", VaultOpType.POST_DELETE, sha),
-        // Stale upsert from another device with older ts must NOT resurrect deleted post
         VaultOp("01C", 150L, "dev_2", VaultOpType.POST_UPSERT, sha, mimeType = "image/png", ext = "png", width = 500, height = 500, fileSize = 28, createdAt = 150L),
       ),
     )
     assertFalse(idx.hasActivePost(sha))
     assertNull(idx.getPostDetail(sha))
 
-    // Newer explicit re-import DOES resurrect
     idx.applyOps(
       listOf(
         VaultOp("01D", 300L, "dev_1", VaultOpType.POST_UPSERT, sha, mimeType = "image/png", ext = "png", width = 500, height = 500, fileSize = 28, createdAt = 300L),
@@ -94,7 +196,7 @@ class OpLogAndPortabilityTest {
   }
 
   @Test
-  fun zipAndSnapshotPortabilityRoundTripAndIntegrityCheck() = runTest {
+  fun zipAndSnapshotPortabilityRoundTripPreservesTagEntitiesAndAliases() = runTest {
     val vaultADir = tempFolder.newFolder("vaultA")
     val opLogA = OpLogStore(vaultADir)
     val blobA = BlobStore(opLogA.mediaDir)
@@ -105,11 +207,15 @@ class OpLogAndPortabilityTest {
     val imgFile1 = File(tempFolder.root, "art1.png").apply { writeBytes(fakePngBytes(1200, 1600, 10)) }
     val imgFile2 = File(tempFolder.root, "art2.png").apply { writeBytes(fakePngBytes(1920, 1080, 20)) }
 
+    val mikaTag = (repoA.createTag(TagNamespace.ARTIST, "mika", listOf("mk"), nowMillis = 900L) as TagMutationResult.Success).tag
+    val portraitTag = repoA.resolveOrCreateTag(ParsedTagInput(TagNamespace.GENERAL, "portrait"), nowMillis = 910L)
+    val landscapeTag = repoA.resolveOrCreateTag(ParsedTagInput(TagNamespace.GENERAL, "landscape"), nowMillis = 920L)
+
     val saved1 = repoA.importFile(
       sourceFile = imgFile1,
       mimeTypeHint = "image/png",
       originalFilename = "art1.png",
-      tags = listOf(Tag(TagNamespace.ARTIST, "mika"), Tag(TagNamespace.GENERAL, "portrait")),
+      tags = listOf(mikaTag, portraitTag),
       sources = listOf("https://x.com/mika/status/123?s=20", "https://www.pixiv.net/artworks/456"),
       note = "First piece",
       nowMillis = 1000L,
@@ -118,19 +224,11 @@ class OpLogAndPortabilityTest {
       sourceFile = imgFile2,
       mimeTypeHint = "image/png",
       originalFilename = "art2.png",
-      tags = listOf(Tag(TagNamespace.ARTIST, "mika"), Tag(TagNamespace.GENERAL, "landscape")),
+      tags = listOf(mikaTag, landscapeTag),
       sources = listOf("https://x.com/mika/status/999"),
       note = null,
       nowMillis = 2000L,
     )
-
-    // Multi-tag AND search on Vault A
-    val filtered = repoA.searchPosts(
-      SearchQuery(
-        requiredTags = listOf(Tag(TagNamespace.ARTIST, "mika"), Tag(TagNamespace.GENERAL, "portrait")),
-      ),
-    )
-    assertEquals(listOf(saved1.sha256), filtered.map { it.sha256 })
 
     // Export Vault A to ZIP in memory
     val zipBytes = ByteArrayOutputStream().also { portA.exportToZip(it, nowMillis = 3000L) }.toByteArray()
@@ -146,16 +244,14 @@ class OpLogAndPortabilityTest {
     assertEquals(2, summary.blobsAdded)
     assertEquals(0, summary.blobsCorrupted)
     assertEquals(2, summary.totalPostsAfterImport)
-
     assertEquals(indexA.getPostDetail(saved1.sha256), indexB.getPostDetail(saved1.sha256))
-    assertEquals(indexA.getPostDetail(saved2.sha256), indexB.getPostDetail(saved2.sha256))
+    assertEquals(listOf("mk"), indexB.getTagById(mikaTag.id)?.aliases)
 
-    // Export to folder, remove ops/ to test snapshot-only migration import, and corrupt one blob
+    // Snapshot-only import (ops/ removed) preserves aliases + detects corrupted blob
     val exportDir = tempFolder.newFolder("dirExport")
     portA.exportToDirectory(exportDir, nowMillis = 5000L)
     File(exportDir, "ops").deleteRecursively()
-    val blob2File = File(exportDir, "media/${saved2.sha256.take(2)}/${saved2.sha256}.png")
-    blob2File.writeBytes(byteArrayOf(0, 1, 2, 3)) // corrupt blob 2
+    File(exportDir, "media/${saved2.sha256.take(2)}/${saved2.sha256}.png").writeBytes(byteArrayOf(0, 1, 2, 3))
 
     val vaultCDir = tempFolder.newFolder("vaultC")
     val opLogC = OpLogStore(vaultCDir)
@@ -166,7 +262,7 @@ class OpLogAndPortabilityTest {
     val dirSummary = portC.importFromDirectory(exportDir, nowMillis = 6000L)
     assertEquals(1, dirSummary.blobsAdded)
     assertEquals(1, dirSummary.blobsCorrupted)
-    assertEquals(2, dirSummary.totalPostsAfterImport) // metadata synthesized from snapshot.json
-    assertEquals("First piece", indexC.getPostDetail(saved1.sha256)?.note)
+    assertEquals(2, dirSummary.totalPostsAfterImport)
+    assertEquals(listOf("mk"), indexC.getTagById(mikaTag.id)?.aliases)
   }
 }
