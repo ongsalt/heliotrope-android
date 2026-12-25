@@ -6,6 +6,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -116,7 +117,7 @@ fun TagsScreen(
     Column(
       modifier = Modifier
         .fillMaxSize()
-        .padding(innerPadding),
+        .padding(top = innerPadding.calculateTopPadding()),
     ) {
       OutlinedTextField(
         value = filterText,
@@ -174,7 +175,10 @@ fun TagsScreen(
           )
         }
       } else {
-        LazyColumn(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+          modifier = Modifier.fillMaxSize(),
+          contentPadding = PaddingValues(bottom = innerPadding.calculateBottomPadding() + 16.dp),
+        ) {
           items(tags, key = { it.tag.id }) { item ->
             Row(
               modifier = Modifier

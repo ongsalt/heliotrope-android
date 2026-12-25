@@ -150,9 +150,14 @@ fun VaultSettingsScreen(
     Column(
       modifier = Modifier
         .fillMaxSize()
-        .padding(innerPadding)
+        .padding(top = innerPadding.calculateTopPadding())
         .verticalScroll(rememberScrollState())
-        .padding(16.dp),
+        .padding(
+          start = 16.dp,
+          top = 16.dp,
+          end = 16.dp,
+          bottom = innerPadding.calculateBottomPadding() + 16.dp,
+        ),
       verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
       // Vault status card
