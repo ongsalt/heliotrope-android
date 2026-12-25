@@ -5,7 +5,13 @@ import kotlinx.serialization.Serializable
 
 @Serializable data object GalleryRoute : NavKey
 
-@Serializable data class PostDetailRoute(val sha256: String) : NavKey
+@Serializable
+data class PostDetailRoute(
+  val sha256: String,
+  val extension: String = "",
+  val width: Int = 0,
+  val height: Int = 0,
+) : NavKey
 
 @Serializable data class ImportRoute(val sessionId: Long = 0L) : NavKey
 

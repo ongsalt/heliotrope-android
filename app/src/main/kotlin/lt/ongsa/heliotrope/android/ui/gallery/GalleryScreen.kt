@@ -45,6 +45,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -55,12 +56,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.util.lerp
 import androidx.compose.ui.zIndex
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
 import kotlinx.coroutines.launch
 import lt.ongsa.heliotrope.android.data.repository.VaultRepository
 import lt.ongsa.heliotrope.android.domain.model.PostSummary
@@ -71,6 +78,8 @@ import lt.ongsa.heliotrope.android.domain.model.TagWithCount
 import lt.ongsa.heliotrope.android.domain.util.parseTagInputs
 import lt.ongsa.heliotrope.android.ui.components.SearchFilterChip
 import lt.ongsa.heliotrope.android.ui.components.TagSuggestionsDropdown
+import lt.ongsa.heliotrope.android.ui.transition.LocalZoomTransitionRegistry
+import lt.ongsa.heliotrope.android.ui.transition.thumbnailCacheKey
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -78,12 +87,14 @@ fun GalleryScreen(
   repository: VaultRepository,
   activeFilters: List<SearchFilter>,
   onActiveFiltersChange: (List<SearchFilter>) -> Unit,
-  onOpenPost: (String) -> Unit,
+  onOpenPost: (PostSummary) -> Unit,
   onOpenImport: () -> Unit,
   onOpenTags: () -> Unit,
   onOpenVaultSettings: () -> Unit,
 ) {
+  val context = LocalContext.current
   val scope = rememberCoroutineScope()
+  val zoomRegistry = LocalZoomTransitionRegistry.current
   val revision by repository.revision.collectAsState()
   var sortOrder by remember { mutableStateOf(SortOrder.NEWEST) }
   var searchInput by remember { mutableStateOf("") }
@@ -118,7 +129,14 @@ fun GalleryScreen(
     }
   }
 
+  val bgScale = lerp(1f, 0.965f, zoomRegistry.detailVisibility)
+
+  Box(modifier = Modifier.fillMaxSize()) {
   Scaffold(
+    modifier = Modifier.graphicsLayer {
+      scaleX = bgScale
+      scaleY = bgScale
+    },
     topBar = {
       TopAppBar(
         colors = TopAppBarDefaults.topAppBarColors(
@@ -311,15 +329,31 @@ fun GalleryScreen(
                 val file = remember(post.sha256, post.extension) {
                   repository.mediaFileFor(post.sha256, post.extension)
                 }
+                val request = remember(file, post.sha256) {
+                  ImageRequest.Builder(context)
+                    .data(file)
+                    .memoryCacheKey(thumbnailCacheKey(post.sha256))
+                    .build()
+                }
+                val isHiddenByZoom = zoomRegistry.activeDetailSha256 == post.sha256
+
+                DisposableEffect(post.sha256) {
+                  onDispose { zoomRegistry.removeBounds(post.sha256) }
+                }
+
                 Box(
                   modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(1f)
+                    .onGloballyPositioned { coords ->
+                      zoomRegistry.updateBounds(post.sha256, coords.boundsInRoot())
+                    }
+                    .graphicsLayer { alpha = if (isHiddenByZoom) 0f else 1f }
                     .background(MaterialTheme.colorScheme.surfaceVariant)
-                    .clickable { onOpenPost(post.sha256) },
+                    .clickable(enabled = !isHiddenByZoom) { onOpenPost(post) },
                 ) {
                   AsyncImage(
-                    model = file,
+                    model = request,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
@@ -363,5 +397,13 @@ fun GalleryScreen(
         }
       }
     }
+  }
+  if (zoomRegistry.detailVisibility > 0.001f) {
+    Box(
+      modifier = Modifier
+        .fillMaxSize()
+        .background(Color.Black.copy(alpha = 0.28f * zoomRegistry.detailVisibility)),
+    )
+  }
   }
 }
