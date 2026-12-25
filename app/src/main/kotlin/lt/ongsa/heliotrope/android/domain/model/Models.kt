@@ -139,6 +139,7 @@ data class PostDetail(
   val height: Int,
   val fileSize: Long,
   val originalFilename: String?,
+  val importMethod: String? = null,
   val note: String?,
   val createdAt: Long,
   val updatedAt: Long,

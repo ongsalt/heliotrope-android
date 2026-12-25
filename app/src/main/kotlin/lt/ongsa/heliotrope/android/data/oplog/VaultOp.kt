@@ -44,6 +44,7 @@ data class VaultOp(
   val height: Int? = null,
   val fileSize: Long? = null,
   val originalFilename: String? = null,
+  val importMethod: String? = null,
   val createdAt: Long? = null,
   // POST_SET_NOTE field (null note clears the note)
   val note: String? = null,
@@ -89,6 +90,7 @@ data class SnapshotPost(
   val height: Int,
   val fileSize: Long,
   val originalFilename: String? = null,
+  val importMethod: String? = null,
   val note: String? = null,
   val createdAt: Long,
   val updatedAt: Long,
@@ -132,6 +134,7 @@ fun snapshotFromVault(
         height = p.height,
         fileSize = p.fileSize,
         originalFilename = p.originalFilename,
+        importMethod = p.importMethod,
         note = p.note,
         createdAt = p.createdAt,
         updatedAt = p.updatedAt,

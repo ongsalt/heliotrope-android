@@ -28,6 +28,15 @@ fun formatByteSize(bytes: Long): String {
 fun formatTimestamp(millis: Long): String =
   if (millis <= 0L) "-" else timestampFormatter.format(Instant.ofEpochMilli(millis))
 
+fun formatImportMethod(raw: String): String = when {
+  raw == "photo_picker" -> "Photo Picker"
+  raw == "raw_files" -> "Raw Files"
+  raw == "share_image" -> "Share Sheet (Image)"
+  raw.startsWith("share_url:") -> "Share URL (${raw.removePrefix("share_url:")})"
+  raw.startsWith("remote:") -> "Remote Fetch (${raw.removePrefix("remote:")})"
+  else -> raw
+}
+
 fun copyToClipboard(context: Context, label: String, text: String) {
   val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
   cm.setPrimaryClip(ClipData.newPlainText(label, text))

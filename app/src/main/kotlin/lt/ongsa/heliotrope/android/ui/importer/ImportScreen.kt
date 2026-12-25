@@ -121,7 +121,7 @@ fun ImportScreen(
     tags = (tags + resolved).distinctBy { it.id }
   }
 
-  suspend fun runRemoteExtraction(inputUrl: String) {
+  suspend fun runRemoteExtraction(inputUrl: String, fromShareSheet: Boolean = false) {
     isFetchingRemote = true
     errorBanner = null
     statusBanner = "Extracting images via ${sourceExtractors.findExtractor(inputUrl)?.displayName ?: "provider"}..."
@@ -145,6 +145,8 @@ fun ImportScreen(
 
       when (result.status) {
         ExtractionStatus.OK -> {
+          val methodPrefix = if (fromShareSheet) "share_url" else "remote"
+          val methodTag = "$methodPrefix:${result.backendName}"
           statusBanner = "Downloading ${result.images.size} image(s) from ${result.backendName}..."
           val downloaded = coroutineScope {
             result.images.map { candidate ->
@@ -157,6 +159,7 @@ fun ImportScreen(
                   mimeTypeHint = mimeForExtension(candidate.ext),
                   originalFilename = "${result.extractorId}_${candidate.index}.${candidate.ext}",
                   originLabel = "${result.backendName} #${candidate.index + 1}",
+                  importMethod = methodTag,
                   alreadyInVaultCheck = { sha -> repository.hasActivePost(sha) },
                 )
               }
@@ -208,6 +211,7 @@ fun ImportScreen(
           context = context,
           uri = uri,
           stagingDir = stagingDir,
+          importMethod = "share_image",
           alreadyInVaultCheck = { sha -> repository.hasActivePost(sha) },
         )
       }
@@ -223,7 +227,7 @@ fun ImportScreen(
         resolveAndAppendTags(urls.mapNotNull(::suggestArtistTagFromUrl))
         val extractable = urls.firstOrNull { sourceExtractors.canExtract(it) }
         if (extractable != null) {
-          runRemoteExtraction(extractable)
+          runRemoteExtraction(extractable, fromShareSheet = true)
         } else {
           statusBanner = "Shared URL added. Pick an image below to attach."
         }
@@ -254,6 +258,7 @@ fun ImportScreen(
           context = context,
           uri = uri,
           stagingDir = stagingDir,
+          importMethod = "photo_picker",
           alreadyInVaultCheck = { sha -> repository.hasActivePost(sha) },
         )
       }
@@ -273,6 +278,7 @@ fun ImportScreen(
           context = context,
           uri = uri,
           stagingDir = stagingDir,
+          importMethod = "raw_files",
           alreadyInVaultCheck = { sha -> repository.hasActivePost(sha) },
         )
       }
@@ -351,6 +357,7 @@ fun ImportScreen(
                     tags = finalTags,
                     sources = sources,
                     note = note,
+                    importMethod = img.importMethod,
                   ).sha256
                 }
                 onSaved(savedShas)

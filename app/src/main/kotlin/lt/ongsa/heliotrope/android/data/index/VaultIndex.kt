@@ -84,6 +84,7 @@ class InMemoryVaultIndex : VaultIndex {
     var height: Int = 0,
     var fileSize: Long = 0L,
     var originalFilename: String? = null,
+    var importMethod: String? = null,
     var note: String? = null,
     var noteTs: Long = Long.MIN_VALUE,
     var noteOpId: String = "",
@@ -197,6 +198,9 @@ class InMemoryVaultIndex : VaultIndex {
         if (op.fileSize != null && op.fileSize > 0) post.fileSize = op.fileSize
         if (op.originalFilename != null && post.originalFilename == null) {
           post.originalFilename = op.originalFilename
+        }
+        if (op.importMethod != null && post.importMethod == null) {
+          post.importMethod = op.importMethod
         }
         val opCreated = op.createdAt ?: op.ts
         if (post.createdAt == 0L || opCreated < post.createdAt) {
@@ -497,6 +501,7 @@ class InMemoryVaultIndex : VaultIndex {
       height = height,
       fileSize = fileSize,
       originalFilename = originalFilename,
+      importMethod = importMethod,
       note = note,
       createdAt = createdAt,
       updatedAt = updatedAt,

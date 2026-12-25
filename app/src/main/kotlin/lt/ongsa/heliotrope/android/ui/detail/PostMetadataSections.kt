@@ -42,6 +42,7 @@ import lt.ongsa.heliotrope.android.ui.components.SourcesEditorSection
 import lt.ongsa.heliotrope.android.ui.components.TagEditorSection
 import lt.ongsa.heliotrope.android.ui.components.copyToClipboard
 import lt.ongsa.heliotrope.android.ui.components.formatByteSize
+import lt.ongsa.heliotrope.android.ui.components.formatImportMethod
 import lt.ongsa.heliotrope.android.ui.components.formatTimestamp
 import lt.ongsa.heliotrope.android.ui.components.openUrlInBrowser
 import lt.ongsa.heliotrope.android.ui.theme.tagAccentColor
@@ -261,6 +262,7 @@ fun PostTechnicalMetadataCard(post: PostDetail) {
         MetaLine("Dimensions", "${post.width} × ${post.height}")
         MetaLine("File Size", formatByteSize(post.fileSize))
         MetaLine("MIME / Ext", "${post.mimeType} (.${post.extension})")
+        post.importMethod?.let { MetaLine("Import Method", formatImportMethod(it)) }
         post.originalFilename?.let { MetaLine("Original Name", it) }
         MetaLine("Added", formatTimestamp(post.createdAt))
         MetaLine("Updated", formatTimestamp(post.updatedAt))

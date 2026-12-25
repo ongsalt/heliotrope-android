@@ -34,6 +34,7 @@ data class StagedImage(
   val alreadyInVault: Boolean,
   val selected: Boolean = true,
   val originLabel: String? = null,
+  val importMethod: String? = null,
 )
 
 fun parseIncomingShareIntent(intent: Intent?): IncomingSharePayload? {
@@ -65,6 +66,7 @@ suspend fun stageContentUriToTempFile(
   context: Context,
   uri: Uri,
   stagingDir: File,
+  importMethod: String? = null,
   alreadyInVaultCheck: suspend (String) -> Boolean,
 ): StagedImage? = withContext(Dispatchers.IO) {
   runCatching {
@@ -80,6 +82,7 @@ suspend fun stageContentUriToTempFile(
       mimeTypeHint = mimeFromResolver,
       originalFilename = origName,
       originLabel = origName,
+      importMethod = importMethod,
       alreadyInVaultCheck = alreadyInVaultCheck,
     )
   }.getOrNull()
@@ -90,6 +93,7 @@ suspend fun stageFileInPlace(
   mimeTypeHint: String?,
   originalFilename: String?,
   originLabel: String?,
+  importMethod: String? = null,
   alreadyInVaultCheck: suspend (String) -> Boolean,
 ): StagedImage? = withContext(Dispatchers.IO) {
   runCatching {
@@ -113,6 +117,7 @@ suspend fun stageFileInPlace(
       alreadyInVault = exists,
       selected = true,
       originLabel = originLabel,
+      importMethod = importMethod,
     )
   }.getOrNull()
 }
@@ -123,6 +128,7 @@ private suspend fun stageBytesToTempFile(
   mimeTypeHint: String?,
   originalFilename: String?,
   originLabel: String?,
+  importMethod: String? = null,
   alreadyInVaultCheck: suspend (String) -> Boolean,
 ): StagedImage {
   val sha = sha256Hex(bytes)
@@ -146,6 +152,7 @@ private suspend fun stageBytesToTempFile(
     alreadyInVault = exists,
     selected = true,
     originLabel = originLabel,
+    importMethod = importMethod,
   )
 }
 

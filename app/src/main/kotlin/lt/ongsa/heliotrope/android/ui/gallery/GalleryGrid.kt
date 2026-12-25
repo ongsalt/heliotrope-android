@@ -8,24 +8,17 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
@@ -69,35 +62,16 @@ fun GalleryGrid(
           .background(MaterialTheme.colorScheme.surfaceVariant)
           .clickable { onOpenPost(post) },
       ) {
-        Box(
+        AsyncImage(
+          model = request,
+          contentDescription = null,
+          contentScale = ContentScale.Crop,
           modifier = Modifier
             .fillMaxSize()
             .graphicsLayer {
               alpha = if (heroController?.shouldHideGalleryCell(post.sha256) == true) 0f else 1f
             },
-        ) {
-          AsyncImage(
-            model = request,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize(),
-          )
-          Surface(
-            color = Color.Black.copy(alpha = 0.55f),
-            shape = RoundedCornerShape(4.dp),
-            modifier = Modifier
-              .align(Alignment.BottomEnd)
-              .padding(4.dp),
-          ) {
-            Text(
-              text = post.extension.uppercase(),
-              style = MaterialTheme.typography.labelSmall,
-              fontFamily = FontFamily.Monospace,
-              color = Color.White.copy(alpha = 0.85f),
-              modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
-            )
-          }
-        }
+        )
       }
     }
   }

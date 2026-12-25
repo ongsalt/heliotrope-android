@@ -315,6 +315,7 @@ class VaultPortability(
           height = p.height,
           fileSize = p.fileSize,
           originalFilename = p.originalFilename,
+          importMethod = p.importMethod,
           createdAt = p.createdAt,
         ),
       )

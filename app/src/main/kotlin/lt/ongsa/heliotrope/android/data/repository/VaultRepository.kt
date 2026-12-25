@@ -398,6 +398,7 @@ class VaultRepository(
     tags: Collection<TagEntity>,
     sources: Collection<String>,
     note: String?,
+    importMethod: String? = null,
     nowMillis: Long = System.currentTimeMillis(),
   ): SavedPostResult = withContext(Dispatchers.IO) {
     ensureReady()
@@ -425,6 +426,7 @@ class VaultRepository(
           height = stored.height,
           fileSize = stored.fileSize,
           originalFilename = originalFilename,
+          importMethod = importMethod,
           createdAt = nowMillis,
         ),
       )

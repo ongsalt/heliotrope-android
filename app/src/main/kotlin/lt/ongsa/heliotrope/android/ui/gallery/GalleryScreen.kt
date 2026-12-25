@@ -48,6 +48,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -76,7 +78,14 @@ fun GalleryScreen(
   onBack: (() -> Unit)? = null,
 ) {
   val scope = rememberCoroutineScope()
+  val focusManager = LocalFocusManager.current
+  val keyboardController = LocalSoftwareKeyboardController.current
   val revision by repository.revision.collectAsState()
+
+  fun dismissKeyboard() {
+    focusManager.clearFocus(force = true)
+    keyboardController?.hide()
+  }
   var sortOrder by remember { mutableStateOf(SortOrder.NEWEST) }
   var searchInput by remember { mutableStateOf("") }
   var posts by remember { mutableStateOf<List<PostSummary>>(emptyList()) }
@@ -161,10 +170,20 @@ fun GalleryScreen(
               },
             )
           }
-          IconButton(onClick = onOpenTags) {
+          IconButton(
+            onClick = {
+              dismissKeyboard()
+              onOpenTags()
+            },
+          ) {
             Icon(Icons.AutoMirrored.Filled.Label, contentDescription = "Browse and manage tags")
           }
-          IconButton(onClick = onOpenVaultSettings) {
+          IconButton(
+            onClick = {
+              dismissKeyboard()
+              onOpenVaultSettings()
+            },
+          ) {
             Icon(Icons.Default.FolderZip, contentDescription = "Vault export and import")
           }
         },
@@ -172,7 +191,10 @@ fun GalleryScreen(
     },
     floatingActionButton = {
       FloatingActionButton(
-        onClick = onOpenImport,
+        onClick = {
+          dismissKeyboard()
+          onOpenImport()
+        },
         containerColor = MaterialTheme.colorScheme.primary,
         contentColor = MaterialTheme.colorScheme.onPrimary,
       ) {
@@ -258,7 +280,10 @@ fun GalleryScreen(
             GalleryGrid(
               posts = posts,
               repository = repository,
-              onOpenPost = onOpenPost,
+              onOpenPost = { post ->
+                dismissKeyboard()
+                onOpenPost(post)
+              },
               bottomContentPadding = innerPadding.calculateBottomPadding() + 88.dp,
             )
           }

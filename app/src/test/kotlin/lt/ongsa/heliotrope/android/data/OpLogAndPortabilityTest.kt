@@ -218,6 +218,7 @@ class OpLogAndPortabilityTest {
       tags = listOf(mikaTag, portraitTag),
       sources = listOf("https://x.com/mika/status/123?s=20", "https://www.pixiv.net/artworks/456"),
       note = "First piece",
+      importMethod = "share_url:vxtwitter",
       nowMillis = 1000L,
     )
     val saved2 = repoA.importFile(
@@ -227,6 +228,7 @@ class OpLogAndPortabilityTest {
       tags = listOf(mikaTag, landscapeTag),
       sources = listOf("https://x.com/mika/status/999"),
       note = null,
+      importMethod = "photo_picker",
       nowMillis = 2000L,
     )
 
@@ -245,6 +247,8 @@ class OpLogAndPortabilityTest {
     assertEquals(0, summary.blobsCorrupted)
     assertEquals(2, summary.totalPostsAfterImport)
     assertEquals(indexA.getPostDetail(saved1.sha256), indexB.getPostDetail(saved1.sha256))
+    assertEquals("share_url:vxtwitter", indexB.getPostDetail(saved1.sha256)?.importMethod)
+    assertEquals("photo_picker", indexB.getPostDetail(saved2.sha256)?.importMethod)
     assertEquals(listOf("mk"), indexB.getTagById(mikaTag.id)?.aliases)
 
     // Snapshot-only import (ops/ removed) preserves aliases + detects corrupted blob
@@ -263,6 +267,7 @@ class OpLogAndPortabilityTest {
     assertEquals(1, dirSummary.blobsAdded)
     assertEquals(1, dirSummary.blobsCorrupted)
     assertEquals(2, dirSummary.totalPostsAfterImport)
+    assertEquals("share_url:vxtwitter", indexC.getPostDetail(saved1.sha256)?.importMethod)
     assertEquals(listOf("mk"), indexC.getTagById(mikaTag.id)?.aliases)
   }
 }

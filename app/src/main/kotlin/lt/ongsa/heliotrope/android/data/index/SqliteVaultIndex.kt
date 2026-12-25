@@ -58,6 +58,7 @@ class SqliteVaultIndex(
         height INTEGER NOT NULL,
         file_size INTEGER NOT NULL,
         original_filename TEXT,
+        import_method TEXT,
         note TEXT,
         note_ts INTEGER NOT NULL,
         note_op_id TEXT NOT NULL,
@@ -335,6 +336,7 @@ class SqliteVaultIndex(
       put("height", op.height ?: 0)
       put("file_size", op.fileSize ?: 0L)
       put("original_filename", op.originalFilename)
+      put("import_method", op.importMethod)
       putNull("note")
       put("note_ts", UNSET_TS)
       put("note_op_id", "")
@@ -370,18 +372,20 @@ class SqliteVaultIndex(
   private fun applyPostUpsert(db: SQLiteDatabase, op: VaultOp) {
     var curCreated = 0L
     var curOrigName: String? = null
+    var curImportMethod: String? = null
     var curStateTs = UNSET_TS
     var curStateOpId = ""
 
     db.rawQuery(
-      "SELECT created_at, original_filename, state_ts, state_op_id FROM posts WHERE sha256 = ?",
+      "SELECT created_at, original_filename, import_method, state_ts, state_op_id FROM posts WHERE sha256 = ?",
       arrayOf(op.postSha256),
     ).use { c ->
       if (c.moveToFirst()) {
         curCreated = c.getLong(0)
         curOrigName = if (c.isNull(1)) null else c.getString(1)
-        curStateTs = c.getLong(2)
-        curStateOpId = c.getString(3)
+        curImportMethod = if (c.isNull(2)) null else c.getString(2)
+        curStateTs = c.getLong(3)
+        curStateOpId = c.getString(4)
       }
     }
 
@@ -393,6 +397,9 @@ class SqliteVaultIndex(
     if (op.fileSize != null && op.fileSize > 0L) cv.put("file_size", op.fileSize)
     if (op.originalFilename != null && curOrigName == null) {
       cv.put("original_filename", op.originalFilename)
+    }
+    if (op.importMethod != null && curImportMethod == null) {
+      cv.put("import_method", op.importMethod)
     }
     val opCreated = op.createdAt ?: op.ts
     if (curCreated == 0L || opCreated < curCreated) {
@@ -616,13 +623,14 @@ class SqliteVaultIndex(
     var height = 0
     var fileSize = 0L
     var origName: String? = null
+    var importMethod: String? = null
     var note: String? = null
     var createdAt = 0L
     var updatedAt = 0L
 
     db.rawQuery(
       """
-      SELECT mime_type, extension, width, height, file_size, original_filename, note, created_at, updated_at
+      SELECT mime_type, extension, width, height, file_size, original_filename, import_method, note, created_at, updated_at
       FROM posts
       WHERE sha256 = ? AND deleted_at IS NULL AND state_ts > ?
       """.trimIndent(),
@@ -635,9 +643,10 @@ class SqliteVaultIndex(
       height = c.getInt(3)
       fileSize = c.getLong(4)
       origName = if (c.isNull(5)) null else c.getString(5)
-      note = if (c.isNull(6)) null else c.getString(6)
-      createdAt = c.getLong(7)
-      updatedAt = c.getLong(8)
+      importMethod = if (c.isNull(6)) null else c.getString(6)
+      note = if (c.isNull(7)) null else c.getString(7)
+      createdAt = c.getLong(8)
+      updatedAt = c.getLong(9)
     }
 
     val tagRows = ArrayList<Triple<String, TagNamespace, String>>()
@@ -676,6 +685,7 @@ class SqliteVaultIndex(
       height = height,
       fileSize = fileSize,
       originalFilename = origName,
+      importMethod = importMethod,
       note = note,
       createdAt = createdAt,
       updatedAt = updatedAt,
@@ -935,7 +945,7 @@ class SqliteVaultIndex(
 
   companion object {
     private const val DB_NAME = "heliotrope_index.db"
-    private const val DB_VERSION = 2
+    private const val DB_VERSION = 3
     private const val UNSET_TS = Long.MIN_VALUE
   }
 }
