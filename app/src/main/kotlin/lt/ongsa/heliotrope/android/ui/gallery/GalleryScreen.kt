@@ -1,21 +1,12 @@
 package lt.ongsa.heliotrope.android.ui.gallery
 
-import androidx.compose.animation.ExperimentalSharedTransitionApi
-import androidx.compose.animation.SharedTransitionScope
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -23,9 +14,6 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -59,16 +47,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
-import androidx.navigation3.ui.LocalNavAnimatedContentScope
-import coil3.compose.AsyncImage
-import coil3.request.ImageRequest
 import kotlinx.coroutines.launch
 import lt.ongsa.heliotrope.android.data.repository.VaultRepository
 import lt.ongsa.heliotrope.android.domain.model.PostSummary
@@ -79,12 +61,8 @@ import lt.ongsa.heliotrope.android.domain.model.TagWithCount
 import lt.ongsa.heliotrope.android.domain.util.parseTagInputs
 import lt.ongsa.heliotrope.android.ui.components.SearchFilterChip
 import lt.ongsa.heliotrope.android.ui.components.TagSuggestionsDropdown
-import lt.ongsa.heliotrope.android.ui.transition.LocalSharedTransitionScope
-import lt.ongsa.heliotrope.android.ui.transition.PostZoomBoundsTransform
-import lt.ongsa.heliotrope.android.ui.transition.postSharedBoundsKey
-import lt.ongsa.heliotrope.android.ui.transition.thumbnailCacheKey
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class, ExperimentalSharedTransitionApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun GalleryScreen(
   repository: VaultRepository,
@@ -95,10 +73,7 @@ fun GalleryScreen(
   onOpenTags: () -> Unit,
   onOpenVaultSettings: () -> Unit,
 ) {
-  val context = LocalContext.current
   val scope = rememberCoroutineScope()
-  val sharedTransitionScope = LocalSharedTransitionScope.current
-  val animatedVisibilityScope = LocalNavAnimatedContentScope.current
   val revision by repository.revision.collectAsState()
   var sortOrder by remember { mutableStateOf(SortOrder.NEWEST) }
   var searchInput by remember { mutableStateOf("") }
@@ -115,8 +90,7 @@ fun GalleryScreen(
     val token = searchInput.substringAfterLast(' ').trim()
     val selectedIds = activeFilters.filterIsInstance<SearchFilter.ByTag>().map { it.tag.id }.toSet()
     suggestions = if (token.isNotEmpty()) {
-      repository.suggestTags(token, limit = 15)
-        .filter { it.tag.id !in selectedIds }
+      repository.suggestTags(token, limit = 15).filter { it.tag.id !in selectedIds }
     } else {
       emptyList()
     }
@@ -141,10 +115,7 @@ fun GalleryScreen(
         ),
         title = {
           Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-              text = "Heliotrope",
-              style = MaterialTheme.typography.titleLarge,
-            )
+            Text("Heliotrope", style = MaterialTheme.typography.titleLarge)
             if (isLoaded) {
               Spacer(Modifier.width(8.dp))
               Surface(
@@ -202,7 +173,6 @@ fun GalleryScreen(
         .fillMaxSize()
         .padding(innerPadding),
     ) {
-      // Tag search bar (searches across all namespaces & aliases without requiring prefixes!)
       OutlinedTextField(
         value = searchInput,
         onValueChange = { next ->
@@ -240,8 +210,6 @@ fun GalleryScreen(
         keyboardActions = KeyboardActions(onSearch = { commitSearchInput() }),
       )
 
-      // Overlay Box: autocomplete floats over active chips & gallery grid with ZERO layout shift,
-      // and imePadding ensures the dropdown stays strictly above the soft keyboard.
       Box(
         modifier = Modifier
           .weight(1f)
@@ -249,7 +217,6 @@ fun GalleryScreen(
           .imePadding(),
       ) {
         Column(modifier = Modifier.fillMaxSize()) {
-          // Active selected filter pills
           if (activeFilters.isNotEmpty()) {
             FlowRow(
               modifier = Modifier
@@ -270,118 +237,17 @@ fun GalleryScreen(
           Spacer(Modifier.height(4.dp))
 
           if (isLoaded && posts.isEmpty()) {
-            Box(
-              modifier = Modifier
-                .fillMaxSize()
-                .padding(24.dp),
-              contentAlignment = Alignment.Center,
-            ) {
-              Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(
-                  text = if (activeFilters.isEmpty()) {
-                    "Your local vault is empty"
-                  } else {
-                    "No posts match all selected filters"
-                  },
-                  style = MaterialTheme.typography.titleMedium,
-                )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                  text = if (activeFilters.isEmpty()) {
-                    "Tap + to import images manually or share a Twitter/X link directly into Heliotrope."
-                  } else {
-                    "Try removing a filter chip to broaden the search."
-                  },
-                  style = MaterialTheme.typography.bodySmall,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(16.dp))
-                if (activeFilters.isEmpty()) {
-                  Button(onClick = onOpenImport) {
-                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Import Images")
-                  }
-                } else {
-                  OutlinedButton(onClick = { onActiveFiltersChange(emptyList()) }) {
-                    Text("Clear Filter")
-                  }
-                }
-              }
-            }
+            GalleryEmptyState(
+              hasFilters = activeFilters.isNotEmpty(),
+              onOpenImport = onOpenImport,
+              onClearFilters = { onActiveFiltersChange(emptyList()) },
+            )
           } else {
-            LazyVerticalGrid(
-              columns = GridCells.Fixed(3),
-              modifier = Modifier.fillMaxSize(),
-              contentPadding = PaddingValues(
-                start = 2.dp,
-                end = 2.dp,
-                top = 2.dp,
-                bottom = 88.dp,
-              ),
-              horizontalArrangement = Arrangement.spacedBy(2.dp),
-              verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-              items(posts, key = { it.sha256 }) { post ->
-                val file = remember(post.sha256, post.extension) {
-                  repository.mediaFileFor(post.sha256, post.extension)
-                }
-                val request = remember(file, post.sha256) {
-                  ImageRequest.Builder(context)
-                    .data(file)
-                    .memoryCacheKey(thumbnailCacheKey(post.sha256))
-                    .build()
-                }
-                val sharedBoundsMod = if (sharedTransitionScope != null) {
-                  with(sharedTransitionScope) {
-                    Modifier.sharedBounds(
-                      sharedContentState = rememberSharedContentState(key = postSharedBoundsKey(post.sha256)),
-                      animatedVisibilityScope = animatedVisibilityScope,
-                      enter = fadeIn(tween(180)),
-                      exit = fadeOut(tween(140)),
-                      boundsTransform = PostZoomBoundsTransform,
-                      resizeMode = SharedTransitionScope.ResizeMode.scaleToBounds(
-                        contentScale = ContentScale.Crop,
-                        alignment = Alignment.Center,
-                      ),
-                    )
-                  }
-                } else {
-                  Modifier
-                }
-
-                Box(
-                  modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(1f)
-                    .then(sharedBoundsMod)
-                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                    .clickable { onOpenPost(post) },
-                ) {
-                  AsyncImage(
-                    model = request,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                  )
-                  Surface(
-                    color = Color.Black.copy(alpha = 0.55f),
-                    shape = RoundedCornerShape(4.dp),
-                    modifier = Modifier
-                      .align(Alignment.BottomEnd)
-                      .padding(4.dp),
-                  ) {
-                    Text(
-                      text = post.extension.uppercase(),
-                      style = MaterialTheme.typography.labelSmall,
-                      fontFamily = FontFamily.Monospace,
-                      color = Color.White.copy(alpha = 0.85f),
-                      modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
-                    )
-                  }
-                }
-              }
-            }
+            GalleryGrid(
+              posts = posts,
+              repository = repository,
+              onOpenPost = onOpenPost,
+            )
           }
         }
 
@@ -389,17 +255,58 @@ fun GalleryScreen(
           TagSuggestionsDropdown(
             suggestions = suggestions,
             onSelect = { chosen ->
-              // Synchronously clear input + suggestions so the dropdown vanishes in 1 frame with zero flicker.
               searchInput = ""
               suggestions = emptyList()
-              val filter = SearchFilter.ByTag(chosen)
-              onActiveFiltersChange((activeFilters + filter).distinct())
+              onActiveFiltersChange((activeFilters + SearchFilter.ByTag(chosen)).distinct())
             },
             modifier = Modifier
               .align(Alignment.TopCenter)
               .padding(horizontal = 12.dp, vertical = 4.dp)
               .zIndex(10f),
           )
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun GalleryEmptyState(
+  hasFilters: Boolean,
+  onOpenImport: () -> Unit,
+  onClearFilters: () -> Unit,
+) {
+  Box(
+    modifier = Modifier
+      .fillMaxSize()
+      .padding(24.dp),
+    contentAlignment = Alignment.Center,
+  ) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+      Text(
+        text = if (!hasFilters) "Your local vault is empty" else "No posts match all selected filters",
+        style = MaterialTheme.typography.titleMedium,
+      )
+      Spacer(Modifier.height(8.dp))
+      Text(
+        text = if (!hasFilters) {
+          "Tap + to import images manually or share a Twitter/X link directly into Heliotrope."
+        } else {
+          "Try removing a filter chip to broaden the search."
+        },
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+      Spacer(Modifier.height(16.dp))
+      if (!hasFilters) {
+        Button(onClick = onOpenImport) {
+          Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+          Spacer(Modifier.width(6.dp))
+          Text("Import Images")
+        }
+      } else {
+        OutlinedButton(onClick = onClearFilters) {
+          Text("Clear Filter")
         }
       }
     }

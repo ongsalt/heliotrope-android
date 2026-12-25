@@ -77,11 +77,6 @@ dependencies {
   implementation(libs.coil.compose)
   implementation(libs.kotlinx.serialization.json)
 
-  // Navigation 3
-  implementation(libs.androidx.navigation3.ui)
-  implementation(libs.androidx.navigation3.runtime)
-  implementation(libs.androidx.lifecycle.viewmodel.navigation3)
-
   // Local tests
   testImplementation(libs.junit)
   testImplementation(libs.kotlinx.coroutines.test)

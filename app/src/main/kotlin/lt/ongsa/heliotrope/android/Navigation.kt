@@ -1,42 +1,63 @@
 package lt.ongsa.heliotrope.android
 
-import androidx.compose.animation.ExperimentalSharedTransitionApi
-import androidx.compose.animation.SharedTransitionLayout
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.navigation3.runtime.entryProvider
-import androidx.navigation3.runtime.rememberNavBackStack
-import androidx.navigation3.ui.NavDisplay
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.layout.onGloballyPositioned
 import lt.ongsa.heliotrope.android.domain.model.SearchFilter
 import lt.ongsa.heliotrope.android.ui.detail.PostDetailScreen
 import lt.ongsa.heliotrope.android.ui.gallery.GalleryScreen
 import lt.ongsa.heliotrope.android.ui.importer.ImportScreen
 import lt.ongsa.heliotrope.android.ui.importer.IncomingSharePayload
 import lt.ongsa.heliotrope.android.ui.tags.TagsScreen
-import lt.ongsa.heliotrope.android.ui.transition.LocalSharedTransitionScope
+import lt.ongsa.heliotrope.android.ui.transition.HeroFlightOverlay
+import lt.ongsa.heliotrope.android.ui.transition.LocalHeroTransitionController
+import lt.ongsa.heliotrope.android.ui.transition.rememberHeroTransitionController
 import lt.ongsa.heliotrope.android.ui.vault.VaultSettingsScreen
 
-@OptIn(ExperimentalSharedTransitionApi::class)
+private data class DetailSession(
+  val sha256: String,
+  val extension: String = "",
+  val width: Int = 0,
+  val height: Int = 0,
+  val visitId: Long = System.nanoTime(),
+)
+
+private sealed interface SecondaryScreen {
+  data class Import(val sessionId: Long) : SecondaryScreen
+  data object Tags : SecondaryScreen
+  data object VaultSettings : SecondaryScreen
+}
+
 @Composable
 fun MainNavigation(
   app: HeliotropeApp,
   incomingShare: IncomingSharePayload?,
   onConsumeIncomingShare: () -> Unit,
 ) {
-  val backStack = rememberNavBackStack(GalleryRoute)
+  val heroController = rememberHeroTransitionController()
   val revision by app.vaultRepository.revision.collectAsState()
+
   var activeGalleryFilters by remember { mutableStateOf<List<SearchFilter>>(emptyList()) }
+  var activeDetail by remember { mutableStateOf<DetailSession?>(null) }
+  var secondaryScreen by remember { mutableStateOf<SecondaryScreen?>(null) }
   var activeShareForImport by remember { mutableStateOf<IncomingSharePayload?>(null) }
 
   // Keep active tag filter chips fresh whenever a tag is renamed, re-namespaced, or deleted.
@@ -55,110 +76,156 @@ fun MainNavigation(
     val payload = incomingShare ?: return@LaunchedEffect
     activeShareForImport = payload
     onConsumeIncomingShare()
-    if (backStack.lastOrNull() is ImportRoute) {
-      backStack.removeLastOrNull()
-    }
-    backStack.add(ImportRoute(sessionId = payload.id))
+    heroController.clearImmediately()
+    activeDetail = null
+    secondaryScreen = SecondaryScreen.Import(sessionId = payload.id)
   }
 
-  SharedTransitionLayout {
-    CompositionLocalProvider(LocalSharedTransitionScope provides this) {
-      NavDisplay(
-        backStack = backStack,
-        onBack = {
-          if (backStack.size > 1) backStack.removeLastOrNull()
+  BackHandler(enabled = secondaryScreen != null) {
+    if (secondaryScreen is SecondaryScreen.Import) {
+      activeShareForImport = null
+    }
+    secondaryScreen = null
+  }
+
+  val bgColor = MaterialTheme.colorScheme.background
+
+  CompositionLocalProvider(LocalHeroTransitionController provides heroController) {
+    Box(
+      modifier = Modifier
+        .fillMaxSize()
+        .onGloballyPositioned { coords ->
+          heroController.rootCoords = coords
         },
-        sharedTransitionScope = this@SharedTransitionLayout,
+    ) {
+      // Layer 1: Permanent live Gallery root (preserves scroll, cell bounds, and instant interaction).
+      GalleryScreen(
+        repository = app.vaultRepository,
+        activeFilters = activeGalleryFilters,
+        onActiveFiltersChange = { activeGalleryFilters = it },
+        onOpenPost = { post ->
+          val mediaFile = app.vaultRepository.mediaFileFor(post.sha256, post.extension)
+          heroController.openPost(
+            sha256 = post.sha256,
+            mediaFile = mediaFile,
+            onPushRoute = {
+              activeDetail = DetailSession(
+                sha256 = post.sha256,
+                extension = post.extension,
+                width = post.width,
+                height = post.height,
+              )
+            },
+          )
+        },
+        onOpenImport = {
+          heroController.clearImmediately()
+          activeDetail = null
+          activeShareForImport = null
+          secondaryScreen = SecondaryScreen.Import(sessionId = System.nanoTime())
+        },
+        onOpenTags = {
+          heroController.clearImmediately()
+          activeDetail = null
+          secondaryScreen = SecondaryScreen.Tags
+        },
+        onOpenVaultSettings = {
+          heroController.clearImmediately()
+          activeDetail = null
+          secondaryScreen = SecondaryScreen.VaultSettings
+        },
+      )
+
+      // Layer 2a: Non-interactive exiting backdrop scrim so Back-button dismiss fades cleanly
+      // without keeping PostDetail mounted or blocking a single tap on the Gallery!
+      Box(
+        modifier = Modifier
+          .fillMaxSize()
+          .drawBehind {
+            val a = heroController.exitingBackdropAlpha
+            if (a > 0.001f) {
+              drawRect(color = bgColor, alpha = a)
+            }
+          },
+      )
+
+      // Layer 2b: Active PostDetail overlay (unmounts cleanly on Frame 0 of dismiss).
+      activeDetail?.let { detail ->
+        key(detail.visitId) {
+          PostDetailScreen(
+            sha256 = detail.sha256,
+            initialExtension = detail.extension,
+            initialWidth = detail.width,
+            initialHeight = detail.height,
+            repository = app.vaultRepository,
+            onBack = {
+              if (activeDetail?.visitId == detail.visitId) {
+                activeDetail = null
+              }
+            },
+            onTagClick = { tag ->
+              heroController.clearImmediately()
+              activeDetail = null
+              activeGalleryFilters = listOf(SearchFilter.ByTag(tag))
+            },
+          )
+        }
+      }
+
+      // Layer 3: Unclipped concurrent hero flight layer (remeasure-to-bounds, zero recomposition).
+      HeroFlightOverlay(controller = heroController)
+
+      // Layer 4: Secondary tool screens (Import, Tags, Vault Settings).
+      AnimatedContent(
+        targetState = secondaryScreen,
         transitionSpec = {
-          fadeIn(tween(220)) togetherWith fadeOut(tween(180))
+          fadeIn(tween(180)) togetherWith fadeOut(tween(150))
         },
-        popTransitionSpec = {
-          fadeIn(tween(200)) togetherWith fadeOut(tween(160))
-        },
-        predictivePopTransitionSpec = {
-          fadeIn(tween(200)) togetherWith (fadeOut(tween(200)) + scaleOut(targetScale = 0.94f))
-        },
-        entryProvider = entryProvider {
-          entry<GalleryRoute> {
-            GalleryScreen(
-              repository = app.vaultRepository,
-              activeFilters = activeGalleryFilters,
-              onActiveFiltersChange = { activeGalleryFilters = it },
-              onOpenPost = { post ->
-                backStack.add(
-                  PostDetailRoute(
-                    sha256 = post.sha256,
-                    extension = post.extension,
-                    width = post.width,
-                    height = post.height,
-                  ),
-                )
-              },
-              onOpenImport = {
-                activeShareForImport = null
-                backStack.add(ImportRoute(sessionId = System.nanoTime()))
-              },
-              onOpenTags = { backStack.add(TagsRoute) },
-              onOpenVaultSettings = { backStack.add(VaultSettingsRoute) },
-            )
-          }
-
-          entry<PostDetailRoute> { route ->
-            PostDetailScreen(
-              sha256 = route.sha256,
-              initialExtension = route.extension,
-              initialWidth = route.width,
-              initialHeight = route.height,
-              repository = app.vaultRepository,
-              onBack = { backStack.removeLastOrNull() },
-              onTagClick = { tag ->
-                activeGalleryFilters = listOf(SearchFilter.ByTag(tag))
-                while (backStack.size > 1) backStack.removeLastOrNull()
-              },
-            )
-          }
-
-          entry<ImportRoute> { route ->
+        label = "secondary_screen",
+      ) { screen ->
+        when (screen) {
+          null -> Unit
+          is SecondaryScreen.Import -> {
             ImportScreen(
-              sessionId = route.sessionId,
+              sessionId = screen.sessionId,
               repository = app.vaultRepository,
               sourceExtractors = app.sourceExtractors,
-              initialShare = activeShareForImport?.takeIf { it.id == route.sessionId },
+              initialShare = activeShareForImport?.takeIf { it.id == screen.sessionId },
               onBack = {
                 activeShareForImport = null
-                backStack.removeLastOrNull()
+                secondaryScreen = null
               },
               onSaved = { savedShas ->
                 activeShareForImport = null
-                backStack.removeLastOrNull()
+                secondaryScreen = null
                 if (savedShas.size == 1) {
-                  backStack.add(PostDetailRoute(sha256 = savedShas.first()))
+                  activeDetail = DetailSession(sha256 = savedShas.first())
                 }
               },
             )
           }
 
-          entry<TagsRoute> {
+          SecondaryScreen.Tags -> {
             TagsScreen(
               repository = app.vaultRepository,
-              onBack = { backStack.removeLastOrNull() },
+              onBack = { secondaryScreen = null },
               onSelectTag = { tag ->
                 activeGalleryFilters = listOf(SearchFilter.ByTag(tag))
-                while (backStack.size > 1) backStack.removeLastOrNull()
+                secondaryScreen = null
               },
             )
           }
 
-          entry<VaultSettingsRoute> {
+          SecondaryScreen.VaultSettings -> {
             VaultSettingsScreen(
               repository = app.vaultRepository,
               safPortability = app.safPortability,
               sourceExtractors = app.sourceExtractors,
-              onBack = { backStack.removeLastOrNull() },
+              onBack = { secondaryScreen = null },
             )
           }
-        },
-      )
+        }
+      }
     }
   }
 }
