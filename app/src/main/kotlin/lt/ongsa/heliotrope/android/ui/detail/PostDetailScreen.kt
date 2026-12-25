@@ -9,6 +9,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
@@ -77,6 +78,7 @@ fun PostDetailScreen(
   initialExtension: String = "",
   initialWidth: Int = 0,
   initialHeight: Int = 0,
+  isTopLayer: Boolean = true,
   repository: VaultRepository,
   onBack: () -> Unit,
   onTagClick: (TagEntity) -> Unit,
@@ -112,7 +114,9 @@ fun PostDetailScreen(
 
   // Android OS predictive back edge swipe tracks actual 2D finger coordinates over the live Gallery
   // and commits directly from that EXACT release rect into the Gallery cell!
-  PredictiveBackHandler(enabled = !isEditing && !isFullscreen) { backEvents ->
+  PredictiveBackHandler(
+    enabled = isTopLayer && heroController != null && !isEditing && !isFullscreen,
+  ) { backEvents ->
     var startTouchX: Float? = null
     var startTouchY: Float? = null
     var lastOffset: Offset? = null
@@ -153,8 +157,8 @@ fun PostDetailScreen(
     }
   }
 
-  BackHandler(enabled = isEditing) { isEditing = false }
-  BackHandler(enabled = isFullscreen) { isFullscreen = false }
+  BackHandler(enabled = isTopLayer && isEditing) { isEditing = false }
+  BackHandler(enabled = isTopLayer && isFullscreen) { isFullscreen = false }
 
   LaunchedEffect(sha256, revision) {
     val loaded = repository.getPostDetail(sha256)
@@ -278,8 +282,7 @@ fun PostDetailScreen(
       awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false)
         val hitBounds = heroController.displayRect ?: heroController.detailHeroBounds
-          ?: return@awaitEachGesture
-        if (!hitBounds.contains(down.position)) return@awaitEachGesture
+        val startedOnHero = hitBounds?.contains(down.position) == true
 
         val touchSlop = viewConfiguration.touchSlop
         val velocityTracker = VelocityTracker()
@@ -297,7 +300,7 @@ fun PostDetailScreen(
           val dy = change.position.y - down.position.y
 
           if (!change.pressed) {
-            if (!lockedSwipe) {
+            if (!lockedSwipe && startedOnHero) {
               val awayFromBackEdge =
                 down.position.x > heroController.edgeGuardPx &&
                   down.position.x < (size.width - heroController.edgeGuardPx)
@@ -328,23 +331,24 @@ fun PostDetailScreen(
             val absX = abs(dx)
             val absY = abs(dy)
             if (absX > touchSlop || absY > touchSlop) {
-              val isHorizontalSwipe = absX > absY * 1.15f
+              val isRightSwipe = dx > 0f && absX > absY * 1.2f
               val catchingMidAir = heroController.phase == HeroPhase.SnappingBack ||
                 heroController.phase == HeroPhase.Opening
-              if (isHorizontalSwipe || catchingMidAir) {
+              if (isRightSwipe || catchingMidAir) {
                 startOffset = heroController.beginDirectDrag(sha256)
                 dragOrigin = change.position
                 lockedSwipe = true
                 change.consume()
               } else {
-                // Vertical drag -> yield cleanly to page scroll.
+                // Vertical scroll or leftward drag -> yield cleanly (use OS edge back for left).
                 break
               }
             }
           } else {
             change.consume()
-            // Full 1:1 2D finger following in both leftward and rightward dismiss directions.
-            val nextX = startOffset.x + (change.position.x - dragOrigin.x)
+            // 1:1 2D finger following for swipe-right dismiss (soft rubber-band if pushed left).
+            val rawX = startOffset.x + (change.position.x - dragOrigin.x)
+            val nextX = if (rawX < 0f) rawX * 0.25f else rawX
             val nextY = startOffset.y + (change.position.y - dragOrigin.y)
             heroController.updateDirectDrag(Offset(nextX, nextY))
           }
@@ -446,7 +450,6 @@ fun PostDetailScreen(
             heroController?.registerDetailViewportTop(coords)
           }
           .imePadding()
-          .navigationBarsPadding()
           .verticalScroll(scrollState),
       ) {
         PostDetailHeroImage(
@@ -514,6 +517,7 @@ fun PostDetailScreen(
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
             PostTechnicalMetadataCard(post = current)
+            Spacer(Modifier.navigationBarsPadding())
           }
         }
       }

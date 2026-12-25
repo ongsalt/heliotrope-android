@@ -26,6 +26,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import lt.ongsa.heliotrope.android.data.repository.VaultRepository
@@ -39,6 +40,7 @@ fun GalleryGrid(
   repository: VaultRepository,
   onOpenPost: (PostSummary) -> Unit,
   modifier: Modifier = Modifier,
+  bottomContentPadding: Dp = 88.dp,
 ) {
   val context = LocalContext.current
   val heroController = LocalHeroTransitionController.current
@@ -46,7 +48,7 @@ fun GalleryGrid(
   LazyVerticalGrid(
     columns = GridCells.Fixed(3),
     modifier = modifier.fillMaxSize(),
-    contentPadding = PaddingValues(start = 2.dp, end = 2.dp, top = 2.dp, bottom = 88.dp),
+    contentPadding = PaddingValues(start = 2.dp, end = 2.dp, top = 2.dp, bottom = bottomContentPadding),
     horizontalArrangement = Arrangement.spacedBy(2.dp),
     verticalArrangement = Arrangement.spacedBy(2.dp),
   ) {

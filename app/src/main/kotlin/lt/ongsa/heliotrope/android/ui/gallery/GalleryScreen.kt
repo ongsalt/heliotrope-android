@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Label
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
@@ -72,6 +73,7 @@ fun GalleryScreen(
   onOpenImport: () -> Unit,
   onOpenTags: () -> Unit,
   onOpenVaultSettings: () -> Unit,
+  onBack: (() -> Unit)? = null,
 ) {
   val scope = rememberCoroutineScope()
   val revision by repository.revision.collectAsState()
@@ -113,9 +115,19 @@ fun GalleryScreen(
         colors = TopAppBarDefaults.topAppBarColors(
           containerColor = MaterialTheme.colorScheme.background,
         ),
+        navigationIcon = {
+          if (onBack != null) {
+            IconButton(onClick = onBack) {
+              Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+            }
+          }
+        },
         title = {
           Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Heliotrope", style = MaterialTheme.typography.titleLarge)
+            Text(
+              text = if (onBack != null) "Search" else "Heliotrope",
+              style = MaterialTheme.typography.titleLarge,
+            )
             if (isLoaded) {
               Spacer(Modifier.width(8.dp))
               Surface(
@@ -171,7 +183,7 @@ fun GalleryScreen(
     Column(
       modifier = Modifier
         .fillMaxSize()
-        .padding(innerPadding),
+        .padding(top = innerPadding.calculateTopPadding()),
     ) {
       OutlinedTextField(
         value = searchInput,
@@ -247,6 +259,7 @@ fun GalleryScreen(
               posts = posts,
               repository = repository,
               onOpenPost = onOpenPost,
+              bottomContentPadding = innerPadding.calculateBottomPadding() + 88.dp,
             )
           }
         }

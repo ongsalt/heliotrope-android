@@ -452,7 +452,11 @@ class HeroTransitionController(
 
   private fun applyDragTransform(offset: Offset, forcedProgress: Float?) {
     val base = dragBaseRect ?: return
-    val manualFraction = (abs(offset.x) / dismissThresholdPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
+    val manualFraction = if (forcedProgress != null) {
+      (abs(offset.x) / dismissThresholdPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
+    } else {
+      (offset.x / dismissThresholdPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
+    }
     val fraction = if (forcedProgress != null) maxOf(manualFraction, forcedProgress) else manualFraction
     val scale = lerp(1f, 0.68f, fraction)
     val w = base.width * scale
@@ -472,7 +476,7 @@ class HeroTransitionController(
 
   fun finishDirectDrag(velocity: Velocity, onPopRoute: () -> Unit) {
     if (phase != HeroPhase.Dragging) return
-    if (shouldCommitHorizontalSwipeDismiss(dragOffset.x, velocity.x, dismissThresholdPx)) {
+    if (shouldCommitHeroSwipeDismiss(dragOffset.x, velocity.x, dismissThresholdPx)) {
       commitDismiss(velocity = velocity, onPopRoute = onPopRoute)
     } else {
       cancelDrag(velocity = velocity)

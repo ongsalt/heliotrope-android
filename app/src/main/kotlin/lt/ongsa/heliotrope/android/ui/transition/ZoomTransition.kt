@@ -72,19 +72,47 @@ val HeroSnapBackSpring: SpringSpec<Rect> = spring(
   stiffness = 430f,
 )
 
+/** Matching scalar springs for full-page stack slide transitions (same feel as hero springs). */
+val PageSlideEnterSpring: SpringSpec<Float> = spring(
+  dampingRatio = 0.88f,
+  stiffness = 430f,
+  visibilityThreshold = 1f,
+)
+
+val PageSlidePopSpring: SpringSpec<Float> = spring(
+  dampingRatio = 0.86f,
+  stiffness = 370f,
+  visibilityThreshold = 1.5f,
+)
+
 /**
- * Decides whether releasing a horizontal (left or right) swipe-dismiss gesture should commit pop
- * vs spring back.
+ * Decides whether releasing a rightward hero swipe-dismiss gesture should commit pop vs spring back.
+ * Leftward dismiss is handled via Android's OS right-edge predictive back gesture.
  */
-fun shouldCommitHorizontalSwipeDismiss(
+fun shouldCommitHeroSwipeDismiss(
   dx: Float,
   velocityX: Float,
   dismissThresholdPx: Float,
 ): Boolean {
-  if (dx == 0f) return false
-  val direction = if (dx < 0f) -1f else 1f
-  // Explicit flick back toward center cancels dismiss even if past distance threshold.
-  if (velocityX * direction < -450f) return false
-  val fraction = (abs(dx) / dismissThresholdPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
-  return fraction >= 0.22f || (velocityX * direction) > 650f
+  if (dx <= 0f || dismissThresholdPx <= 0f) return false
+  // Explicit flick back left cancels dismiss even if past distance threshold.
+  if (velocityX < -450f) return false
+  val fraction = dx / dismissThresholdPx
+  return fraction >= 0.45f || (fraction >= 0.10f && velocityX > 1100f)
+}
+
+/**
+ * Decides whether releasing a full-page rightward slide gesture should pop the pushed screen.
+ * Requires dragging past 40% of the page width (when stopped) or a deliberate rightward flick.
+ */
+fun shouldCommitPageSlideDismiss(
+  offsetX: Float,
+  velocityX: Float,
+  pageWidthPx: Float,
+): Boolean {
+  if (offsetX <= 0f || pageWidthPx <= 0f) return false
+  // Flick back left always cancels pop.
+  if (velocityX < -450f) return false
+  val fraction = offsetX / pageWidthPx
+  return fraction >= 0.40f || (fraction >= 0.08f && velocityX > 1100f)
 }
