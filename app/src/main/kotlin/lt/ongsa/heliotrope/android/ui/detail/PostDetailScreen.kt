@@ -6,12 +6,14 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
-import androidx.activity.BackEventCompat
-import androidx.activity.compose.PredictiveBackHandler
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.AnimationVector4D
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -63,7 +65,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -92,18 +93,18 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import androidx.core.content.FileProvider
+import androidx.navigation3.ui.LocalNavAnimatedContentScope
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import java.io.File
-import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import lt.ongsa.heliotrope.android.data.repository.VaultRepository
 import lt.ongsa.heliotrope.android.domain.model.PostDetail
@@ -118,13 +119,13 @@ import lt.ongsa.heliotrope.android.ui.components.TagEditorSection
 import lt.ongsa.heliotrope.android.ui.components.formatByteSize
 import lt.ongsa.heliotrope.android.ui.components.formatTimestamp
 import lt.ongsa.heliotrope.android.ui.theme.tagAccentColor
-import lt.ongsa.heliotrope.android.ui.transition.LocalZoomTransitionRegistry
-import lt.ongsa.heliotrope.android.ui.transition.ZoomPhase
-import lt.ongsa.heliotrope.android.ui.transition.computeFloatingDragRect
+import lt.ongsa.heliotrope.android.ui.transition.LocalSharedTransitionScope
+import lt.ongsa.heliotrope.android.ui.transition.PostZoomBoundsTransform
+import lt.ongsa.heliotrope.android.ui.transition.postSharedBoundsKey
 import lt.ongsa.heliotrope.android.ui.transition.shouldCommitLeftSwipeDismiss
 import lt.ongsa.heliotrope.android.ui.transition.thumbnailCacheKey
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class, ExperimentalSharedTransitionApi::class)
 @Composable
 fun PostDetailScreen(
   sha256: String,
@@ -138,7 +139,8 @@ fun PostDetailScreen(
   val context = LocalContext.current
   val density = LocalDensity.current
   val scope = rememberCoroutineScope()
-  val zoomRegistry = LocalZoomTransitionRegistry.current
+  val sharedTransitionScope = LocalSharedTransitionScope.current
+  val animatedVisibilityScope = LocalNavAnimatedContentScope.current
   val revision by repository.revision.collectAsState()
 
   var post by remember(sha256) { mutableStateOf<PostDetail?>(null) }
@@ -155,163 +157,15 @@ fun PostDetailScreen(
   var editSourceInput by remember(sha256) { mutableStateOf("") }
   var editNote by remember(sha256) { mutableStateOf("") }
 
-  // Single-source-of-truth interruptible state machine:
-  //   1. `phase` — explicit transition phase
-  //   2. `heroRect` — ONE 4D Animatable<Rect> preserving exact position & velocity across every interruption
-  //   3. `pageProgress` — ONE 0f..1f Animatable driving detail page chrome & Gallery depth
-  val initialThumbRect = remember(sha256) { zoomRegistry.boundsOf(sha256) }
-  val heroRect: Animatable<Rect, AnimationVector4D> = remember(sha256) {
-    Animatable(initialThumbRect ?: Rect.Zero, Rect.VectorConverter)
-  }
-  val pageProgress = remember(sha256) { Animatable(0f) }
+  // Interruptible swipe-left drag state (hands off velocity directly to SharedContentState!)
+  val settledDragOffset = remember(sha256) { Animatable(Offset.Zero, Offset.VectorConverter) }
+  var liveDragOffset by remember(sha256) { mutableStateOf<Offset?>(null) }
+  var snapBackJob by remember(sha256) { mutableStateOf<Job?>(null) }
+  var heroAnchorBounds by remember(sha256) { mutableStateOf<Rect?>(null) }
 
-  var phase by remember(sha256) { mutableStateOf(ZoomPhase.OPENING) }
-  var heroSlotRect by remember(sha256) { mutableStateOf<Rect?>(null) }
-  var activeDragRect by remember(sha256) { mutableStateOf<Rect?>(null) }
-  var activeDragProgress by remember(sha256) { mutableStateOf<Float?>(null) }
-  var hasStartedInitialOpen by remember(sha256) { mutableStateOf(false) }
-  var transitionJob by remember(sha256) { mutableStateOf<Job?>(null) }
-
-  val dismissThresholdPx = with(density) { 230.dp.toPx() }
-  val rectOpenSpring = remember { spring<Rect>(dampingRatio = 0.85f, stiffness = 380f) }
-  val rectReturnSpring = remember { spring<Rect>(dampingRatio = 0.88f, stiffness = 430f) }
-  val pageOpenSpring = remember { spring<Float>(dampingRatio = 1f, stiffness = 360f) }
-  val pageDismissSpring = remember { spring<Float>(dampingRatio = 1f, stiffness = 480f) }
-
-  DisposableEffect(sha256) {
-    zoomRegistry.activeDetailSha256 = sha256
-    onDispose {
-      if (zoomRegistry.activeDetailSha256 == sha256) {
-        zoomRegistry.activeDetailSha256 = null
-        zoomRegistry.detailVisibility = 0f
-      }
-    }
-  }
-
-  fun finishDismissPop() {
-    if (phase == ZoomPhase.DISMISSED) return
-    phase = ZoomPhase.DISMISSED
-    zoomRegistry.activeDetailSha256 = null
-    zoomRegistry.detailVisibility = 0f
-    onBack()
-  }
-
-  fun animateToOpen(initialVelocity: Offset? = null) {
-    val targetSlot = heroSlotRect ?: return
-    val pendingDragRect = activeDragRect
-    val pendingDragProg = activeDragProgress
-    transitionJob?.cancel()
-    phase = ZoomPhase.OPENING
-    transitionJob = scope.launch {
-      try {
-        if (pendingDragRect != null) heroRect.snapTo(pendingDragRect)
-        if (pendingDragProg != null) pageProgress.snapTo(pendingDragProg)
-        activeDragRect = null
-        activeDragProgress = null
-        coroutineScope {
-          launch {
-            if (initialVelocity != null) {
-              heroRect.animateTo(
-                targetValue = targetSlot,
-                animationSpec = rectOpenSpring,
-                initialVelocity = Rect(initialVelocity.x, initialVelocity.y, initialVelocity.x, initialVelocity.y),
-              )
-            } else {
-              // Preserves live 4D spring velocity automatically on mid-flight interruption!
-              heroRect.animateTo(
-                targetValue = targetSlot,
-                animationSpec = rectOpenSpring,
-              )
-            }
-          }
-          launch {
-            pageProgress.animateTo(1f, pageOpenSpring)
-          }
-        }
-        phase = ZoomPhase.SETTLED
-      } catch (_: CancellationException) {
-        // Cleanly interrupted by another gesture or back press; leave current phase & rect intact.
-      }
-    }
-  }
-
-  fun animateToDismiss(initialVelocity: Offset? = null) {
-    if (phase == ZoomPhase.DISMISSED) return
-    val currentSlot = heroSlotRect
-    val fromSettled = phase == ZoomPhase.SETTLED
-    val pendingDragRect = activeDragRect
-    val pendingDragProg = activeDragProgress
-    transitionJob?.cancel()
-    phase = ZoomPhase.DISMISSING
-
-    transitionJob = scope.launch {
-      try {
-        when {
-          pendingDragRect != null -> heroRect.snapTo(pendingDragRect)
-          fromSettled && currentSlot != null -> heroRect.snapTo(currentSlot)
-        }
-        if (pendingDragProg != null) pageProgress.snapTo(pendingDragProg)
-        activeDragRect = null
-        activeDragProgress = null
-
-        val thumbTarget = zoomRegistry.boundsOf(sha256)
-        val fallbackTarget = heroRect.value.let { cur ->
-          val w = cur.width * 0.65f
-          val h = cur.height * 0.65f
-          val cx = cur.center.x - dismissThresholdPx * 0.55f
-          val cy = cur.center.y
-          Rect(cx - w / 2f, cy - h / 2f, cx + w / 2f, cy + h / 2f)
-        }
-        val target = thumbTarget ?: fallbackTarget
-
-        coroutineScope {
-          launch {
-            if (initialVelocity != null) {
-              heroRect.animateTo(
-                targetValue = target,
-                animationSpec = rectReturnSpring,
-                initialVelocity = Rect(initialVelocity.x, initialVelocity.y, initialVelocity.x, initialVelocity.y),
-              )
-            } else {
-              heroRect.animateTo(
-                targetValue = target,
-                animationSpec = rectReturnSpring,
-              )
-            }
-          }
-          launch {
-            pageProgress.animateTo(0f, pageDismissSpring)
-          }
-        }
-        finishDismissPop()
-      } catch (_: CancellationException) {
-        // Interrupted mid-dismiss (e.g. user caught the flying image!); do NOT pop.
-      }
-    }
-  }
-
-  // Trigger initial open animation as soon as the hero slot's real on-screen Rect is measured.
-  LaunchedEffect(sha256, heroSlotRect) {
-    val slot = heroSlotRect ?: return@LaunchedEffect
-    if (hasStartedInitialOpen) return@LaunchedEffect
-    hasStartedInitialOpen = true
-    val startThumb = zoomRegistry.boundsOf(sha256)
-    if (startThumb != null) {
-      heroRect.snapTo(startThumb)
-    } else {
-      // Fallback if opened from ImportScreen (thumbnail not in Gallery yet): subtle center zoom
-      val w = slot.width * 0.88f
-      val h = slot.height * 0.88f
-      heroRect.snapTo(
-        Rect(
-          slot.center.x - w / 2f,
-          slot.center.y - h / 2f,
-          slot.center.x + w / 2f,
-          slot.center.y + h / 2f,
-        ),
-      )
-    }
-    animateToOpen()
+  val dismissThresholdPx = with(density) { 220.dp.toPx() }
+  val sharedState = sharedTransitionScope?.run {
+    rememberSharedContentState(key = postSharedBoundsKey(sha256))
   }
 
   LaunchedEffect(sha256, revision) {
@@ -359,54 +213,13 @@ fun PostDetailScreen(
     }
   }
 
-  // Keep live Gallery background scale/dim synchronized continuously with active progress.
-  val currentPageProgress = (activeDragProgress ?: pageProgress.value).coerceIn(0f, 1f)
-  val pageAlpha = ((currentPageProgress - 0.10f) / 0.90f).coerceIn(0f, 1f)
-  zoomRegistry.detailVisibility = pageAlpha
-
-  // Android 15/16/17 native Predictive Back — directly seeks the exact same `heroRect` & `pageProgress`!
-  PredictiveBackHandler(
-    enabled = !isEditing && !isFullscreen && phase != ZoomPhase.DISMISSED,
-  ) { progressFlow ->
-    transitionJob?.cancel()
-    val anchorRect = activeDragRect ?: if (phase == ZoomPhase.SETTLED) {
-      heroSlotRect ?: heroRect.value
-    } else {
-      heroRect.value
-    }
-    activeDragRect = null
-    activeDragProgress = null
-    if (anchorRect != Rect.Zero) {
-      heroRect.snapTo(anchorRect)
-    }
-    phase = ZoomPhase.PREDICTIVE_BACK
-
-    try {
-      progressFlow.collect { backEvent ->
-        val p = backEvent.progress.coerceIn(0f, 1f)
-        val dir = if (backEvent.swipeEdge == BackEventCompat.EDGE_RIGHT) -1f else 1f
-        val (rect, _) = computeFloatingDragRect(
-          anchorRect = anchorRect,
-          dx = dir * p * dismissThresholdPx * 0.82f,
-          dy = 0f,
-          dismissThresholdPx = dismissThresholdPx,
-        )
-        heroRect.snapTo(rect)
-        pageProgress.snapTo((1f - p * 1.35f).coerceIn(0f, 1f))
-      }
-      animateToDismiss()
-    } catch (_: CancellationException) {
-      animateToOpen()
-    }
-  }
-
   val current = post
   if (hasLoaded && current == null) {
     Scaffold(
       topBar = {
         TopAppBar(
           navigationIcon = {
-            IconButton(onClick = { finishDismissPop() }) {
+            IconButton(onClick = onBack) {
               Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
             }
           },
@@ -442,7 +255,7 @@ fun PostDetailScreen(
             showDeleteDialog = false
             scope.launch {
               repository.deletePost(current.sha256)
-              finishDismissPop()
+              onBack()
             }
           },
         ) {
@@ -475,61 +288,54 @@ fun PostDetailScreen(
     }
   }
 
+  val currentDrag = liveDragOffset ?: settledDragOffset.value
+  val dismissFraction = (-currentDrag.x / dismissThresholdPx).coerceIn(0f, 1f)
+  val chromeAlpha = (1f - dismissFraction * 1.35f).coerceIn(0f, 1f)
+  val dragScale = lerp(1f, 0.76f, dismissFraction)
+  val dragCornerDp = lerp(0f, 18f, dismissFraction).dp
+  val dragElevationDp = lerp(0f, 14f, dismissFraction).dp
+
   // Single stationary root gesture detector:
-  // - Never competes with a duplicate pointerInput
-  // - Calls snapTo() directly inside awaitEachGesture (zero coroutine lag/races!)
-  // - Yields vertical scrolls cleanly to verticalScroll
-  // - Never mistakes a canceled/consumed predictive-back gesture for a tap-to-fullscreen!
-  val rootGestureModifier = Modifier.pointerInput(sha256, isEditing, isFullscreen) {
+  // - Never fights NavDisplay's native Predictive Back (SeekableTransitionState)
+  // - Captures horizontal leftward drags on the hero image and hands velocity directly into
+  //   SharedContentState.prepareTransitionWithInitialVelocity() on pop!
+  // - Never triggers fullscreen on canceled or edge-swipe pointer events.
+  val swipeGestureModifier = Modifier.pointerInput(sha256, isEditing, isFullscreen) {
     if (isEditing || isFullscreen) return@pointerInput
     awaitEachGesture {
       val down = awaitFirstDown(requireUnconsumed = false)
-      // Do not touch gesture if system Predictive Back already owns the state machine
-      if (phase == ZoomPhase.PREDICTIVE_BACK || phase == ZoomPhase.DISMISSED) return@awaitEachGesture
+      val bounds = heroAnchorBounds ?: return@awaitEachGesture
+      if (!bounds.contains(down.position)) return@awaitEachGesture
 
-      val hitRect: Rect = (activeDragRect ?: if (phase == ZoomPhase.SETTLED) heroSlotRect else heroRect.value)
-        ?: return@awaitEachGesture
-      if (!hitRect.contains(down.position)) return@awaitEachGesture
-
-      val startPhase = phase
       val touchSlop = viewConfiguration.touchSlop
+      val edgeMarginPx = with(density) { 28.dp.toPx() }
       val velocityTracker = VelocityTracker()
       velocityTracker.addPosition(down.uptimeMillis, down.position)
 
       var lockedSwipe = false
-      var anchorRect: Rect = hitRect
-      var dragStartPos = down.position
-      var lastDx = 0f
+      var startOffset = Offset.Zero
+      var dragOrigin = down.position
 
       while (true) {
         val event = awaitPointerEvent()
         val change = event.changes.firstOrNull { it.id == down.id } ?: break
-
-        // If system Predictive Back took over mid-gesture, bail out cleanly!
-        if (phase == ZoomPhase.PREDICTIVE_BACK) {
-          lockedSwipe = false
-          break
-        }
 
         val dx = change.position.x - down.position.x
         val dy = change.position.y - down.position.y
 
         if (!change.pressed) {
           if (!lockedSwipe) {
-            val edgeMarginPx = with(density) { 28.dp.toPx() }
-            val awayFromSystemBackEdge =
+            val awayFromBackEdge =
               down.position.x > edgeMarginPx && down.position.x < (size.width - edgeMarginPx)
+            val isTransitioning = sharedTransitionScope?.isTransitionActive == true
             val isCleanTap =
               event.type == PointerEventType.Release &&
                 change.changedToUp() &&
-                awayFromSystemBackEdge &&
+                awayFromBackEdge &&
+                !isTransitioning &&
                 hypot(dx, dy) < touchSlop
-            if (isCleanTap) {
-              if (startPhase == ZoomPhase.DISMISSING) {
-                animateToOpen()
-              } else if (startPhase == ZoomPhase.SETTLED && phase == ZoomPhase.SETTLED && mediaFile != null) {
-                isFullscreen = true
-              }
+            if (isCleanTap && mediaFile != null) {
+              isFullscreen = true
             }
           }
           break
@@ -537,7 +343,13 @@ fun PostDetailScreen(
 
         if (change.isConsumed) {
           if (lockedSwipe) {
-            animateToOpen()
+            val captured = liveDragOffset ?: settledDragOffset.value
+            liveDragOffset = null
+            snapBackJob?.cancel()
+            snapBackJob = scope.launch {
+              settledDragOffset.snapTo(captured)
+              settledDragOffset.animateTo(Offset.Zero, spring(dampingRatio = 0.84f, stiffness = 420f))
+            }
             lockedSwipe = false
           }
           break
@@ -549,73 +361,87 @@ fun PostDetailScreen(
           val absX = abs(dx)
           val absY = abs(dy)
           if (absX > touchSlop || absY > touchSlop) {
-            val shouldCatchInFlight = startPhase == ZoomPhase.OPENING || startPhase == ZoomPhase.DISMISSING
-            val isLeftHorizontalSwipe = dx < 0f && absX > absY * 1.15f
-            if (isLeftHorizontalSwipe || shouldCatchInFlight) {
-              transitionJob?.cancel()
-              anchorRect = activeDragRect ?: if (phase == ZoomPhase.SETTLED) {
-                heroSlotRect ?: hitRect
-              } else {
-                heroRect.value
-              }
-              dragStartPos = change.position
-              activeDragRect = anchorRect
-              activeDragProgress = pageProgress.value
-              phase = ZoomPhase.DRAGGING_SWIPE
+            val isLeftSwipe = dx < 0f && absX > absY * 1.15f
+            val catchingSnapBack = liveDragOffset != null || abs(settledDragOffset.value.x) > 2f
+            if (isLeftSwipe || catchingSnapBack) {
+              snapBackJob?.cancel()
+              startOffset = liveDragOffset ?: settledDragOffset.value
+              dragOrigin = change.position
+              liveDragOffset = startOffset
               lockedSwipe = true
               change.consume()
             } else {
+              // Vertical drag -> yield completely to verticalScroll
               break
             }
           }
         } else {
           change.consume()
-          val dragDx = (change.position.x - dragStartPos.x).coerceAtMost(48f)
-          val dragDy = change.position.y - dragStartPos.y
-          lastDx = dragDx
-          val (newRect, fraction) = computeFloatingDragRect(
-            anchorRect = anchorRect,
-            dx = dragDx,
-            dy = dragDy,
-            dismissThresholdPx = dismissThresholdPx,
-          )
-          // Synchronous zero-coroutine state update — true 1:1 120Hz tracking!
-          activeDragRect = newRect
-          activeDragProgress = (1f - fraction * 1.4f).coerceIn(0f, 1f)
+          val nextX = (startOffset.x + (change.position.x - dragOrigin.x)).coerceAtMost(36f)
+          val nextY = startOffset.y + (change.position.y - dragOrigin.y) * 0.35f
+          liveDragOffset = Offset(nextX, nextY)
         }
       }
 
-      if (lockedSwipe && phase == ZoomPhase.DRAGGING_SWIPE) {
+      if (lockedSwipe) {
         val vel = velocityTracker.calculateVelocity()
-        if (shouldCommitLeftSwipeDismiss(lastDx, vel.x, dismissThresholdPx)) {
-          animateToDismiss(initialVelocity = Offset(vel.x, vel.y))
+        val finalOffset = liveDragOffset ?: settledDragOffset.value
+        if (shouldCommitLeftSwipeDismiss(finalOffset.x, vel.x, dismissThresholdPx)) {
+          // Hand off the real finger fling velocity directly into Compose's sharedBounds spring!
+          sharedState?.prepareTransitionWithInitialVelocity(Velocity(vel.x, vel.y))
+          onBack()
         } else {
-          animateToOpen(initialVelocity = Offset(vel.x, vel.y))
+          liveDragOffset = null
+          snapBackJob?.cancel()
+          snapBackJob = scope.launch {
+            settledDragOffset.snapTo(finalOffset)
+            settledDragOffset.animateTo(
+              targetValue = Offset.Zero,
+              animationSpec = spring(dampingRatio = 0.84f, stiffness = 420f),
+              initialVelocity = Offset(vel.x, vel.y),
+            )
+          }
         }
       }
     }
   }
 
-  val isHeroFloating = phase != ZoomPhase.SETTLED
+  val sharedBoundsMod = if (sharedTransitionScope != null && sharedState != null) {
+    with(sharedTransitionScope) {
+      Modifier.sharedBounds(
+        sharedContentState = sharedState,
+        animatedVisibilityScope = animatedVisibilityScope,
+        enter = fadeIn(tween(180)),
+        exit = fadeOut(tween(140)),
+        boundsTransform = PostZoomBoundsTransform,
+        resizeMode = SharedTransitionScope.ResizeMode.scaleToBounds(
+          contentScale = ContentScale.Crop,
+          alignment = Alignment.Center,
+        ),
+        clipInOverlayDuringTransition = OverlayClip(RoundedCornerShape(dragCornerDp)),
+      )
+    }
+  } else {
+    Modifier
+  }
 
   Box(
     modifier = Modifier
       .fillMaxSize()
-      .then(rootGestureModifier),
+      .then(swipeGestureModifier),
   ) {
-    // Layer 0: Detail page (background, top bar, tags, sources, note, metadata)
     Scaffold(
-      containerColor = MaterialTheme.colorScheme.background.copy(alpha = pageAlpha),
+      containerColor = MaterialTheme.colorScheme.background.copy(alpha = chromeAlpha),
       topBar = {
         TopAppBar(
-          modifier = Modifier.graphicsLayer { alpha = pageAlpha },
+          modifier = Modifier.graphicsLayer { alpha = chromeAlpha },
           colors = TopAppBarDefaults.topAppBarColors(
-            containerColor = MaterialTheme.colorScheme.background.copy(alpha = pageAlpha),
+            containerColor = MaterialTheme.colorScheme.background.copy(alpha = chromeAlpha),
           ),
           navigationIcon = {
             IconButton(
               onClick = {
-                if (isEditing) isEditing = false else animateToDismiss()
+                if (isEditing) isEditing = false else onBack()
               },
             ) {
               Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -673,23 +499,37 @@ fun PostDetailScreen(
           .imePadding()
           .verticalScroll(rememberScrollState()),
       ) {
-        // Aspect-ratio-matched hero slot (reports live root coordinates for seamless handoff)
+        // Stationary measurement wrapper for hit-testing; inner Box carries offset + sharedBounds
         Box(
           modifier = Modifier
             .fillMaxWidth()
             .aspectRatio(heroAspectRatio)
             .onGloballyPositioned { coords ->
-              heroSlotRect = coords.boundsInRoot()
+              heroAnchorBounds = coords.boundsInRoot()
             },
           contentAlignment = Alignment.Center,
         ) {
-          if (!isHeroFloating && heroImageRequest != null) {
-            AsyncImage(
-              model = heroImageRequest,
-              contentDescription = null,
-              contentScale = ContentScale.Crop,
-              modifier = Modifier.fillMaxSize(),
-            )
+          val heroShape = RoundedCornerShape(dragCornerDp)
+          Box(
+            modifier = Modifier
+              .fillMaxSize()
+              .offset { IntOffset(currentDrag.x.roundToInt(), currentDrag.y.roundToInt()) }
+              .graphicsLayer {
+                scaleX = dragScale
+                scaleY = dragScale
+              }
+              .then(sharedBoundsMod)
+              .shadow(elevation = dragElevationDp, shape = heroShape, clip = false)
+              .clip(heroShape),
+          ) {
+            if (heroImageRequest != null) {
+              AsyncImage(
+                model = heroImageRequest,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+              )
+            }
           }
         }
 
@@ -697,10 +537,7 @@ fun PostDetailScreen(
           Column(
             modifier = Modifier
               .fillMaxWidth()
-              .graphicsLayer {
-                alpha = pageAlpha
-                translationY = (1f - pageAlpha) * 28.dp.toPx()
-              }
+              .graphicsLayer { alpha = chromeAlpha }
               .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
           ) {
@@ -925,48 +762,6 @@ fun PostDetailScreen(
             }
           }
         }
-      }
-    }
-
-    // Layer 1: Single unified floating hero image driven directly by activeDragRect or heroRect
-    val rect = activeDragRect ?: heroRect.value
-    if (isHeroFloating && heroImageRequest != null && rect.width > 0f && rect.height > 0f) {
-      val detachFactor = (1f - currentPageProgress).coerceIn(0f, 1f)
-      val cornerDp = when (phase) {
-        ZoomPhase.DRAGGING_SWIPE, ZoomPhase.PREDICTIVE_BACK -> lerp(0f, 20f, detachFactor).dp
-        ZoomPhase.OPENING -> lerp(6f, 0f, currentPageProgress).dp
-        ZoomPhase.DISMISSING -> lerp(0f, 16f, currentPageProgress).dp
-        else -> 0.dp
-      }
-      val elevationDp = when (phase) {
-        ZoomPhase.DRAGGING_SWIPE, ZoomPhase.PREDICTIVE_BACK -> lerp(0f, 16f, detachFactor).dp
-        ZoomPhase.OPENING, ZoomPhase.DISMISSING -> lerp(0f, 10f, currentPageProgress * (1f - currentPageProgress) * 4f).dp
-        else -> 0.dp
-      }
-      val floatingAlpha = if (phase == ZoomPhase.DISMISSING && zoomRegistry.boundsOf(sha256) == null) {
-        currentPageProgress
-      } else {
-        1f
-      }
-      val shape = RoundedCornerShape(cornerDp)
-
-      Box(
-        modifier = Modifier
-          .offset { IntOffset(rect.left.roundToInt(), rect.top.roundToInt()) }
-          .size(
-            width = with(density) { rect.width.toDp() },
-            height = with(density) { rect.height.toDp() },
-          )
-          .graphicsLayer { alpha = floatingAlpha }
-          .shadow(elevation = elevationDp, shape = shape, clip = false)
-          .clip(shape),
-      ) {
-        AsyncImage(
-          model = heroImageRequest,
-          contentDescription = null,
-          contentScale = ContentScale.Crop,
-          modifier = Modifier.fillMaxSize(),
-        )
       }
     }
   }

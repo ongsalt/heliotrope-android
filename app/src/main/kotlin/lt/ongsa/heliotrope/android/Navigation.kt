@@ -5,6 +5,7 @@ import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -23,10 +24,7 @@ import lt.ongsa.heliotrope.android.ui.gallery.GalleryScreen
 import lt.ongsa.heliotrope.android.ui.importer.ImportScreen
 import lt.ongsa.heliotrope.android.ui.importer.IncomingSharePayload
 import lt.ongsa.heliotrope.android.ui.tags.TagsScreen
-import lt.ongsa.heliotrope.android.ui.transition.LocalZoomTransitionRegistry
-import lt.ongsa.heliotrope.android.ui.transition.ZoomDetailSceneStrategy
-import lt.ongsa.heliotrope.android.ui.transition.ZoomTransitionRegistry
-import lt.ongsa.heliotrope.android.ui.transition.zoomDetailOverlayMetadata
+import lt.ongsa.heliotrope.android.ui.transition.LocalSharedTransitionScope
 import lt.ongsa.heliotrope.android.ui.vault.VaultSettingsScreen
 
 @OptIn(ExperimentalSharedTransitionApi::class)
@@ -40,8 +38,6 @@ fun MainNavigation(
   val revision by app.vaultRepository.revision.collectAsState()
   var activeGalleryFilters by remember { mutableStateOf<List<SearchFilter>>(emptyList()) }
   var activeShareForImport by remember { mutableStateOf<IncomingSharePayload?>(null) }
-  val zoomRegistry = remember { ZoomTransitionRegistry() }
-  val zoomSceneStrategy = remember { ZoomDetailSceneStrategy<androidx.navigation3.runtime.NavKey>() }
 
   // Keep active tag filter chips fresh whenever a tag is renamed, re-namespaced, or deleted.
   LaunchedEffect(revision) {
@@ -65,20 +61,22 @@ fun MainNavigation(
     backStack.add(ImportRoute(sessionId = payload.id))
   }
 
-  CompositionLocalProvider(LocalZoomTransitionRegistry provides zoomRegistry) {
-    SharedTransitionLayout {
+  SharedTransitionLayout {
+    CompositionLocalProvider(LocalSharedTransitionScope provides this) {
       NavDisplay(
         backStack = backStack,
         onBack = {
           if (backStack.size > 1) backStack.removeLastOrNull()
         },
-        sceneStrategies = listOf(zoomSceneStrategy),
         sharedTransitionScope = this@SharedTransitionLayout,
         transitionSpec = {
-          fadeIn(tween(180)) togetherWith fadeOut(tween(140))
+          fadeIn(tween(220)) togetherWith fadeOut(tween(180))
         },
         popTransitionSpec = {
-          fadeIn(tween(160)) togetherWith fadeOut(tween(140))
+          fadeIn(tween(200)) togetherWith fadeOut(tween(160))
+        },
+        predictivePopTransitionSpec = {
+          fadeIn(tween(200)) togetherWith (fadeOut(tween(200)) + scaleOut(targetScale = 0.94f))
         },
         entryProvider = entryProvider {
           entry<GalleryRoute> {
@@ -105,7 +103,7 @@ fun MainNavigation(
             )
           }
 
-          entry<PostDetailRoute>(metadata = zoomDetailOverlayMetadata()) { route ->
+          entry<PostDetailRoute> { route ->
             PostDetailScreen(
               sha256 = route.sha256,
               initialExtension = route.extension,
@@ -114,8 +112,6 @@ fun MainNavigation(
               repository = app.vaultRepository,
               onBack = { backStack.removeLastOrNull() },
               onTagClick = { tag ->
-                zoomRegistry.activeDetailSha256 = null
-                zoomRegistry.detailVisibility = 0f
                 activeGalleryFilters = listOf(SearchFilter.ByTag(tag))
                 while (backStack.size > 1) backStack.removeLastOrNull()
               },
