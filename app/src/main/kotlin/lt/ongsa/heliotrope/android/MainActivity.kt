@@ -1,22 +1,56 @@
 package lt.ongsa.heliotrope.android
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import kotlinx.coroutines.flow.MutableStateFlow
+import lt.ongsa.heliotrope.android.ui.importer.IncomingSharePayload
+import lt.ongsa.heliotrope.android.ui.importer.parseIncomingShareIntent
 import lt.ongsa.heliotrope.android.ui.theme.HeliotropeTheme
 
 class MainActivity : ComponentActivity() {
+  private val incomingShareFlow = MutableStateFlow<IncomingSharePayload?>(null)
+
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
 
-    enableEdgeToEdge()
+    parseIncomingShareIntent(intent)?.let { incomingShareFlow.value = it }
+
+    enableEdgeToEdge(
+      statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+      navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+    )
+
+    val app = application as HeliotropeApp
     setContent {
-      HeliotropeTheme { Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) { MainNavigation() } }
+      HeliotropeTheme {
+        val share by incomingShareFlow.collectAsState()
+        Surface(
+          modifier = Modifier.fillMaxSize(),
+          color = MaterialTheme.colorScheme.background,
+        ) {
+          MainNavigation(
+            app = app,
+            incomingShare = share,
+            onConsumeIncomingShare = { incomingShareFlow.value = null },
+          )
+        }
+      }
     }
+  }
+
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    setIntent(intent)
+    parseIncomingShareIntent(intent)?.let { incomingShareFlow.value = it }
   }
 }

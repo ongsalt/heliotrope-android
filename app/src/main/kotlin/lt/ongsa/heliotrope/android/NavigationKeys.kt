@@ -3,4 +3,12 @@ package lt.ongsa.heliotrope.android
 import androidx.navigation3.runtime.NavKey
 import kotlinx.serialization.Serializable
 
-@Serializable data object Main : NavKey
+@Serializable data object GalleryRoute : NavKey
+
+@Serializable data class PostDetailRoute(val sha256: String) : NavKey
+
+@Serializable data class ImportRoute(val sessionId: Long = 0L) : NavKey
+
+@Serializable data object TagsRoute : NavKey
+
+@Serializable data object VaultSettingsRoute : NavKey
