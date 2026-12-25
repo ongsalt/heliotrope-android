@@ -15,10 +15,20 @@ import androidx.navigation3.scene.OverlayScene
 import androidx.navigation3.scene.Scene
 import androidx.navigation3.scene.SceneStrategy
 import androidx.navigation3.scene.SceneStrategyScope
+import kotlin.math.abs
 
 const val ZOOM_DETAIL_OVERLAY_KEY = "heliotrope_zoom_detail_overlay"
 
 fun zoomDetailOverlayMetadata(): Map<String, Any> = mapOf(ZOOM_DETAIL_OVERLAY_KEY to true)
+
+enum class ZoomPhase {
+  OPENING,
+  SETTLED,
+  DRAGGING_SWIPE,
+  PREDICTIVE_BACK,
+  DISMISSING,
+  DISMISSED,
+}
 
 /**
  * Navigation 3 [SceneStrategy] that keeps the Gallery scene live underneath [PostDetailRoute]
@@ -79,12 +89,37 @@ class ZoomTransitionRegistry {
 
 val LocalZoomTransitionRegistry = compositionLocalOf { ZoomTransitionRegistry() }
 
-fun lerpRect(start: Rect, stop: Rect, fraction: Float): Rect =
-  Rect(
-    left = lerp(start.left, stop.left, fraction),
-    top = lerp(start.top, stop.top, fraction),
-    right = lerp(start.right, stop.right, fraction),
-    bottom = lerp(start.bottom, stop.bottom, fraction),
-  )
-
 fun thumbnailCacheKey(sha256: String): String = "heliotrope_thumb_$sha256"
+
+/**
+ * Computes the floating hero [Rect] while dragging or seeking predictive back from [anchorRect].
+ */
+fun computeFloatingDragRect(
+  anchorRect: Rect,
+  dx: Float,
+  dy: Float,
+  dismissThresholdPx: Float,
+): Pair<Rect, Float> {
+  val fraction = (abs(dx) / dismissThresholdPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
+  val scale = lerp(1f, 0.70f, fraction)
+  val cx = anchorRect.center.x + dx
+  val cy = anchorRect.center.y + dy * 0.42f
+  val halfW = (anchorRect.width * scale) / 2f
+  val halfH = (anchorRect.height * scale) / 2f
+  val rect = Rect(cx - halfW, cy - halfH, cx + halfW, cy + halfH)
+  return rect to fraction
+}
+
+/**
+ * Decides whether releasing a leftward swipe-dismiss gesture should commit dismiss vs spring back.
+ */
+fun shouldCommitLeftSwipeDismiss(
+  dx: Float,
+  velocityX: Float,
+  dismissThresholdPx: Float,
+): Boolean {
+  // Explicit flick back to the right cancels dismiss even if past distance threshold.
+  if (velocityX > 450f) return false
+  val fraction = (-dx / dismissThresholdPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
+  return dx < 0f && (fraction >= 0.22f || velocityX < -650f)
+}
