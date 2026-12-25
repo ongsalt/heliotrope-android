@@ -1,7 +1,7 @@
 package lt.ongsa.heliotrope.android.domain.util
 
 import java.net.URI
-import lt.ongsa.heliotrope.android.domain.model.Tag
+import lt.ongsa.heliotrope.android.domain.model.ParsedTagInput
 import lt.ongsa.heliotrope.android.domain.model.TagNamespace
 
 data class TweetRef(
@@ -74,13 +74,13 @@ fun normalizeUrl(rawUrl: String): String {
   }
 }
 
-fun suggestArtistTagFromUrl(urlOrText: String): Tag? =
+fun suggestArtistTagFromUrl(urlOrText: String): ParsedTagInput? =
   parseTweetRef(urlOrText)?.username?.let(::suggestArtistTagFromHandle)
 
-fun suggestArtistTagFromHandle(handle: String?): Tag? {
+fun suggestArtistTagFromHandle(handle: String?): ParsedTagInput? {
   if (handle.isNullOrBlank()) return null
   val clean = handle.trim().removePrefix("@").lowercase().replace(handleSanitizeRegex, "")
-  return if (clean.isEmpty()) null else Tag(TagNamespace.ARTIST, clean)
+  return if (clean.isEmpty()) null else ParsedTagInput(TagNamespace.ARTIST, clean)
 }
 
 fun toOrigTwimgUrl(url: String): Pair<String, String> =

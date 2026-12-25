@@ -5,7 +5,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import lt.ongsa.heliotrope.android.domain.model.Tag
+import lt.ongsa.heliotrope.android.domain.model.ParsedTagInput
 
 private const val DEFAULT_USER_AGENT = "HeliotropeAndroid/1.0"
 private const val DEFAULT_TIMEOUT_MS = 15_000
@@ -35,7 +35,7 @@ data class SourceExtractionResult(
   val backendName: String,
   val status: ExtractionStatus,
   val canonicalSources: List<String>,
-  val suggestedTags: List<Tag> = emptyList(),
+  val suggestedTags: List<ParsedTagInput> = emptyList(),
   val note: String? = null,
   val images: List<RemoteImageCandidate> = emptyList(),
   val hasUnsupportedMedia: Boolean = false,

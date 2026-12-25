@@ -9,17 +9,19 @@ import lt.ongsa.heliotrope.android.data.oplog.VaultOpType
 import lt.ongsa.heliotrope.android.data.oplog.isNewerStamp
 import lt.ongsa.heliotrope.android.domain.model.PostDetail
 import lt.ongsa.heliotrope.android.domain.model.PostSummary
+import lt.ongsa.heliotrope.android.domain.model.SearchFilter
 import lt.ongsa.heliotrope.android.domain.model.SearchQuery
 import lt.ongsa.heliotrope.android.domain.model.SortOrder
-import lt.ongsa.heliotrope.android.domain.model.Tag
+import lt.ongsa.heliotrope.android.domain.model.TagEntity
 import lt.ongsa.heliotrope.android.domain.model.TagNamespace
 import lt.ongsa.heliotrope.android.domain.model.TagWithCount
 import lt.ongsa.heliotrope.android.domain.model.VaultStats
+import lt.ongsa.heliotrope.android.domain.util.legacyTagId
 import lt.ongsa.heliotrope.android.domain.util.normalizeTagName
 
 /**
- * Rebuildable SQLite derived index backed by Android's built-in SQLite (WAL mode, FK enforced).
- * Mirrors [InMemoryVaultIndex]'s exact CRDT LWW / LWW-Element-Set semantics.
+ * Rebuildable SQLite derived index (v2) with first-class `tags` entities, `tag_aliases`,
+ * and `post_tags` keyed by immutable `tag_id` for lossless renames, re-namespacing, and aliases.
  */
 class SqliteVaultIndex(
   context: Context,
@@ -40,7 +42,7 @@ class SqliteVaultIndex(
   }
 
   override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-    // Index is purely derived from ops/*.jsonl; drop and let repository replay on schema bump.
+    // SQLite is purely derived from ops/*.jsonl; drop and let VaultRepository replay automatically.
     dropSchema(db)
     createSchema(db)
   }
@@ -71,10 +73,27 @@ class SqliteVaultIndex(
     db.execSQL(
       """
       CREATE TABLE tags (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        id TEXT PRIMARY KEY,
         namespace TEXT NOT NULL,
         name TEXT NOT NULL,
-        UNIQUE(namespace, name)
+        meta_ts INTEGER NOT NULL,
+        meta_op_id TEXT NOT NULL,
+        deleted_at INTEGER,
+        state_ts INTEGER NOT NULL,
+        state_op_id TEXT NOT NULL
+      )
+      """.trimIndent(),
+    )
+
+    db.execSQL(
+      """
+      CREATE TABLE tag_aliases (
+        tag_id TEXT NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+        alias TEXT NOT NULL,
+        is_active INTEGER NOT NULL,
+        updated_ts INTEGER NOT NULL,
+        updated_op_id TEXT NOT NULL,
+        PRIMARY KEY(tag_id, alias)
       )
       """.trimIndent(),
     )
@@ -83,7 +102,7 @@ class SqliteVaultIndex(
       """
       CREATE TABLE post_tags (
         post_sha256 TEXT NOT NULL REFERENCES posts(sha256) ON DELETE CASCADE,
-        tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+        tag_id TEXT NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
         is_active INTEGER NOT NULL,
         updated_ts INTEGER NOT NULL,
         updated_op_id TEXT NOT NULL,
@@ -116,14 +135,17 @@ class SqliteVaultIndex(
     )
 
     db.execSQL("CREATE INDEX idx_posts_active_created ON posts(deleted_at, created_at DESC, sha256)")
+    db.execSQL("CREATE INDEX idx_tags_ns_name ON tags(deleted_at, namespace, name)")
+    db.execSQL("CREATE INDEX idx_tags_name ON tags(deleted_at, name)")
+    db.execSQL("CREATE INDEX idx_tag_aliases_lookup ON tag_aliases(alias, is_active, tag_id)")
     db.execSQL("CREATE INDEX idx_post_tags_lookup ON post_tags(tag_id, is_active, post_sha256)")
     db.execSQL("CREATE INDEX idx_post_tags_post ON post_tags(post_sha256, is_active)")
-    db.execSQL("CREATE INDEX idx_tags_ns_name ON tags(namespace, name)")
     db.execSQL("CREATE INDEX idx_post_sources_post ON post_sources(post_sha256, is_active)")
   }
 
   private fun dropSchema(db: SQLiteDatabase) {
     db.execSQL("DROP TABLE IF EXISTS post_tags")
+    db.execSQL("DROP TABLE IF EXISTS tag_aliases")
     db.execSQL("DROP TABLE IF EXISTS post_sources")
     db.execSQL("DROP TABLE IF EXISTS tags")
     db.execSQL("DROP TABLE IF EXISTS posts")
@@ -156,6 +178,7 @@ class SqliteVaultIndex(
     db.beginTransaction()
     try {
       db.execSQL("DELETE FROM post_tags")
+      db.execSQL("DELETE FROM tag_aliases")
       db.execSQL("DELETE FROM post_sources")
       db.execSQL("DELETE FROM tags")
       db.execSQL("DELETE FROM posts")
@@ -180,6 +203,129 @@ class SqliteVaultIndex(
     return db.insertWithOnConflict("applied_ops", null, values, SQLiteDatabase.CONFLICT_IGNORE) != -1L
   }
 
+  private fun applySingleOp(db: SQLiteDatabase, op: VaultOp) {
+    when (op.type) {
+      VaultOpType.TAG_UPSERT -> applyTagUpsert(db, op)
+      VaultOpType.TAG_DELETE -> applyTagDelete(db, op)
+      VaultOpType.TAG_ALIAS_ADD -> applyTagAlias(db, op, wantActive = true)
+      VaultOpType.TAG_ALIAS_REMOVE -> applyTagAlias(db, op, wantActive = false)
+      VaultOpType.POST_UPSERT,
+      VaultOpType.POST_DELETE,
+      VaultOpType.POST_SET_NOTE,
+      VaultOpType.POST_TAG_ADD,
+      VaultOpType.POST_TAG_REMOVE,
+      VaultOpType.POST_SOURCE_ADD,
+      VaultOpType.POST_SOURCE_REMOVE,
+      -> applyPostOp(db, op)
+    }
+  }
+
+  private fun ensureTagPlaceholder(db: SQLiteDatabase, id: String, namespace: String = TagNamespace.GENERAL.key, name: String = "") {
+    val cv = ContentValues().apply {
+      put("id", id)
+      put("namespace", namespace)
+      put("name", name)
+      put("meta_ts", UNSET_TS)
+      put("meta_op_id", "")
+      putNull("deleted_at")
+      put("state_ts", UNSET_TS)
+      put("state_op_id", "")
+    }
+    db.insertWithOnConflict("tags", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
+  }
+
+  private fun applyTagUpsert(db: SQLiteDatabase, op: VaultOp) {
+    val id = op.tagId?.takeIf { it.isNotBlank() } ?: return
+    val norm = op.tagName?.let(::normalizeTagName)?.takeIf { it.isNotEmpty() } ?: return
+    val ns = TagNamespace.fromExactKey(op.tagNamespace ?: TagNamespace.GENERAL.key)
+    ensureTagPlaceholder(db, id, ns.key, norm)
+
+    var curMetaTs = UNSET_TS
+    var curMetaOpId = ""
+    var curStateTs = UNSET_TS
+    var curStateOpId = ""
+    db.rawQuery(
+      "SELECT meta_ts, meta_op_id, state_ts, state_op_id FROM tags WHERE id = ?",
+      arrayOf(id),
+    ).use { c ->
+      if (c.moveToFirst()) {
+        curMetaTs = c.getLong(0)
+        curMetaOpId = c.getString(1)
+        curStateTs = c.getLong(2)
+        curStateOpId = c.getString(3)
+      }
+    }
+
+    val cv = ContentValues()
+    if (isNewerStamp(op.ts, op.opId, curMetaTs, curMetaOpId)) {
+      cv.put("namespace", ns.key)
+      cv.put("name", norm)
+      cv.put("meta_ts", op.ts)
+      cv.put("meta_op_id", op.opId)
+    }
+    if (isNewerStamp(op.ts, op.opId, curStateTs, curStateOpId)) {
+      cv.putNull("deleted_at")
+      cv.put("state_ts", op.ts)
+      cv.put("state_op_id", op.opId)
+    }
+    if (cv.size() > 0) {
+      db.update("tags", cv, "id = ?", arrayOf(id))
+    }
+  }
+
+  private fun applyTagDelete(db: SQLiteDatabase, op: VaultOp) {
+    val id = op.tagId?.takeIf { it.isNotBlank() } ?: return
+    ensureTagPlaceholder(db, id)
+
+    var curStateTs = UNSET_TS
+    var curStateOpId = ""
+    db.rawQuery("SELECT state_ts, state_op_id FROM tags WHERE id = ?", arrayOf(id)).use { c ->
+      if (c.moveToFirst()) {
+        curStateTs = c.getLong(0)
+        curStateOpId = c.getString(1)
+      }
+    }
+    if (isNewerStamp(op.ts, op.opId, curStateTs, curStateOpId)) {
+      val cv = ContentValues().apply {
+        put("deleted_at", op.ts)
+        put("state_ts", op.ts)
+        put("state_op_id", op.opId)
+      }
+      db.update("tags", cv, "id = ?", arrayOf(id))
+    }
+  }
+
+  private fun applyTagAlias(db: SQLiteDatabase, op: VaultOp, wantActive: Boolean) {
+    val id = op.tagId?.takeIf { it.isNotBlank() } ?: return
+    val normAlias = op.alias?.let(::normalizeTagName)?.takeIf { it.isNotEmpty() } ?: return
+    ensureTagPlaceholder(db, id)
+
+    var existing = false
+    var curTs = UNSET_TS
+    var curOpId = ""
+    db.rawQuery(
+      "SELECT updated_ts, updated_op_id FROM tag_aliases WHERE tag_id = ? AND alias = ?",
+      arrayOf(id, normAlias),
+    ).use { c ->
+      if (c.moveToFirst()) {
+        existing = true
+        curTs = c.getLong(0)
+        curOpId = c.getString(1)
+      }
+    }
+
+    if (!existing || isNewerStamp(op.ts, op.opId, curTs, curOpId)) {
+      val cv = ContentValues().apply {
+        put("tag_id", id)
+        put("alias", normAlias)
+        put("is_active", if (wantActive) 1 else 0)
+        put("updated_ts", op.ts)
+        put("updated_op_id", op.opId)
+      }
+      db.insertWithOnConflict("tag_aliases", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+  }
+
   private fun ensurePostRowExists(db: SQLiteDatabase, op: VaultOp) {
     val values = ContentValues().apply {
       put("sha256", op.postSha256)
@@ -201,10 +347,9 @@ class SqliteVaultIndex(
     db.insertWithOnConflict("posts", null, values, SQLiteDatabase.CONFLICT_IGNORE)
   }
 
-  private fun applySingleOp(db: SQLiteDatabase, op: VaultOp) {
+  private fun applyPostOp(db: SQLiteDatabase, op: VaultOp) {
+    if (op.postSha256.isBlank()) return
     ensurePostRowExists(db, op)
-
-    // Keep updated_at monotonically advancing.
     db.execSQL(
       "UPDATE posts SET updated_at = CASE WHEN ? > updated_at THEN ? ELSE updated_at END WHERE sha256 = ?",
       arrayOf<Any>(op.ts, op.ts, op.postSha256),
@@ -218,6 +363,7 @@ class SqliteVaultIndex(
       VaultOpType.POST_TAG_REMOVE -> applyPostTag(db, op, wantActive = false)
       VaultOpType.POST_SOURCE_ADD -> applyPostSource(db, op, wantActive = true)
       VaultOpType.POST_SOURCE_REMOVE -> applyPostSource(db, op, wantActive = false)
+      else -> Unit
     }
   }
 
@@ -265,10 +411,7 @@ class SqliteVaultIndex(
   private fun applyPostDelete(db: SQLiteDatabase, op: VaultOp) {
     var curStateTs = UNSET_TS
     var curStateOpId = ""
-    db.rawQuery(
-      "SELECT state_ts, state_op_id FROM posts WHERE sha256 = ?",
-      arrayOf(op.postSha256),
-    ).use { c ->
+    db.rawQuery("SELECT state_ts, state_op_id FROM posts WHERE sha256 = ?", arrayOf(op.postSha256)).use { c ->
       if (c.moveToFirst()) {
         curStateTs = c.getLong(0)
         curStateOpId = c.getString(1)
@@ -287,10 +430,7 @@ class SqliteVaultIndex(
   private fun applyPostSetNote(db: SQLiteDatabase, op: VaultOp) {
     var curNoteTs = UNSET_TS
     var curNoteOpId = ""
-    db.rawQuery(
-      "SELECT note_ts, note_op_id FROM posts WHERE sha256 = ?",
-      arrayOf(op.postSha256),
-    ).use { c ->
+    db.rawQuery("SELECT note_ts, note_op_id FROM posts WHERE sha256 = ?", arrayOf(op.postSha256)).use { c ->
       if (c.moveToFirst()) {
         curNoteTs = c.getLong(0)
         curNoteOpId = c.getString(1)
@@ -307,20 +447,51 @@ class SqliteVaultIndex(
     }
   }
 
-  private fun applyPostTag(db: SQLiteDatabase, op: VaultOp, wantActive: Boolean) {
-    val rawName = op.tagName ?: return
-    val ns = TagNamespace.fromExactKey(op.tagNamespace ?: TagNamespace.GENERAL.key)
-    val normalized = normalizeTagName(rawName)
-    if (normalized.isEmpty()) return
+  private fun resolveTagIdForPostOp(db: SQLiteDatabase, op: VaultOp): String? {
+    val explicitId = op.tagId?.takeIf { it.isNotBlank() }
+    if (explicitId != null) {
+      ensureTagPlaceholder(db, explicitId)
+      if (!op.tagName.isNullOrBlank()) {
+        val norm = normalizeTagName(op.tagName)
+        if (norm.isNotEmpty()) {
+          val ns = TagNamespace.fromExactKey(op.tagNamespace ?: TagNamespace.GENERAL.key)
+          db.execSQL(
+            "UPDATE tags SET namespace = ?, name = ?, meta_ts = ?, meta_op_id = ?, state_ts = ?, state_op_id = ? WHERE id = ? AND state_ts = ?",
+            arrayOf<Any>(ns.key, norm, op.ts, op.opId, op.ts, op.opId, explicitId, UNSET_TS),
+          )
+        }
+      }
+      return explicitId
+    }
 
-    val tagId = getOrCreateTagId(db, ns.key, normalized)
+    // Legacy v1 compatibility (POST_TAG_ADD without tagId)
+    val rawName = op.tagName ?: return null
+    val norm = normalizeTagName(rawName).takeIf { it.isNotEmpty() } ?: return null
+    val ns = TagNamespace.fromExactKey(op.tagNamespace ?: TagNamespace.GENERAL.key)
+    val legId = legacyTagId(ns, norm)
+    val cv = ContentValues().apply {
+      put("id", legId)
+      put("namespace", ns.key)
+      put("name", norm)
+      put("meta_ts", UNSET_TS + 1)
+      put("meta_op_id", "")
+      putNull("deleted_at")
+      put("state_ts", UNSET_TS + 1)
+      put("state_op_id", "")
+    }
+    db.insertWithOnConflict("tags", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
+    return legId
+  }
+
+  private fun applyPostTag(db: SQLiteDatabase, op: VaultOp, wantActive: Boolean) {
+    val tagId = resolveTagIdForPostOp(db, op) ?: return
 
     var existing = false
     var curTs = UNSET_TS
     var curOpId = ""
     db.rawQuery(
       "SELECT updated_ts, updated_op_id FROM post_tags WHERE post_sha256 = ? AND tag_id = ?",
-      arrayOf(op.postSha256, tagId.toString()),
+      arrayOf(op.postSha256, tagId),
     ).use { c ->
       if (c.moveToFirst()) {
         existing = true
@@ -370,23 +541,6 @@ class SqliteVaultIndex(
     }
   }
 
-  private fun getOrCreateTagId(db: SQLiteDatabase, namespace: String, name: String): Long {
-    val cv = ContentValues().apply {
-      put("namespace", namespace)
-      put("name", name)
-    }
-    val inserted = db.insertWithOnConflict("tags", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
-    if (inserted != -1L) return inserted
-
-    db.rawQuery(
-      "SELECT id FROM tags WHERE namespace = ? AND name = ?",
-      arrayOf(namespace, name),
-    ).use { c ->
-      if (c.moveToFirst()) return c.getLong(0)
-    }
-    error("Failed to resolve tag id for $namespace:$name")
-  }
-
   override fun searchPosts(query: SearchQuery): List<PostSummary> {
     val db = readableDatabase
     val orderSql = when (query.sortOrder) {
@@ -394,65 +548,47 @@ class SqliteVaultIndex(
       SortOrder.OLDEST -> "p.created_at ASC, p.sha256 ASC"
     }
 
-    val required = query.requiredTags.distinct()
-    if (required.isEmpty()) {
-      val out = ArrayList<PostSummary>()
-      db.rawQuery(
-        """
-        SELECT p.sha256, p.mime_type, p.extension, p.width, p.height, p.file_size, p.created_at, p.updated_at
-        FROM posts p
-        WHERE p.deleted_at IS NULL AND p.state_ts > ?
-        ORDER BY $orderSql
-        """.trimIndent(),
-        arrayOf(UNSET_TS.toString()),
-      ).use { c ->
-        while (c.moveToNext()) {
-          out.add(
-            PostSummary(
-              sha256 = c.getString(0),
-              mimeType = c.getString(1),
-              extension = c.getString(2),
-              width = c.getInt(3),
-              height = c.getInt(4),
-              fileSize = c.getLong(5),
-              createdAt = c.getLong(6),
-              updatedAt = c.getLong(7),
-            ),
-          )
+    val filterTagIdSets = query.filters.map { filter ->
+      when (filter) {
+        is SearchFilter.ByTag -> {
+          if (getTagById(filter.tag.id) != null) listOf(filter.tag.id) else emptyList()
+        }
+        is SearchFilter.ByTerm -> {
+          findTagsMatchingTerm(filter.term, filter.namespace).map { it.id }
         }
       }
-      return out
     }
+    if (filterTagIdSets.any { it.isEmpty() }) return emptyList()
 
-    // Resolve each required tag -> tag_id; if any doesn't exist, no post can match all of them.
-    val tagIds = ArrayList<Long>(required.size)
-    for (tag in required) {
-      val id = findTagId(db, tag.namespace.key, tag.name) ?: return emptyList()
-      tagIds.add(id)
+    val whereBuilder = StringBuilder("p.deleted_at IS NULL AND p.state_ts > ?")
+    val args = ArrayList<String>().apply { add(UNSET_TS.toString()) }
+
+    for (tagIds in filterTagIdSets) {
+      val placeholders = tagIds.joinToString(",") { "?" }
+      whereBuilder.append(
+        """
+        AND EXISTS (
+          SELECT 1 FROM post_tags pt
+          INNER JOIN tags t ON t.id = pt.tag_id
+          WHERE pt.post_sha256 = p.sha256
+            AND pt.is_active = 1
+            AND t.deleted_at IS NULL
+            AND pt.tag_id IN ($placeholders)
+        )
+        """.trimIndent().prependIndent(" "),
+      )
+      args.addAll(tagIds)
     }
-
-    val placeholders = tagIds.joinToString(",") { "?" }
-    val args = ArrayList<String>(tagIds.size + 2).apply {
-      add(UNSET_TS.toString())
-      tagIds.forEach { add(it.toString()) }
-      add(tagIds.size.toString())
-    }.toTypedArray()
 
     val out = ArrayList<PostSummary>()
     db.rawQuery(
       """
       SELECT p.sha256, p.mime_type, p.extension, p.width, p.height, p.file_size, p.created_at, p.updated_at
       FROM posts p
-      INNER JOIN post_tags pt ON pt.post_sha256 = p.sha256
-      WHERE p.deleted_at IS NULL
-        AND p.state_ts > ?
-        AND pt.is_active = 1
-        AND pt.tag_id IN ($placeholders)
-      GROUP BY p.sha256
-      HAVING COUNT(DISTINCT pt.tag_id) = ?
+      WHERE $whereBuilder
       ORDER BY $orderSql
       """.trimIndent(),
-      args,
+      args.toTypedArray(),
     ).use { c ->
       while (c.moveToNext()) {
         out.add(
@@ -470,15 +606,6 @@ class SqliteVaultIndex(
       }
     }
     return out
-  }
-
-  private fun findTagId(db: SQLiteDatabase, namespace: String, name: String): Long? {
-    db.rawQuery(
-      "SELECT id FROM tags WHERE namespace = ? AND name = ?",
-      arrayOf(namespace, name),
-    ).use { c ->
-      return if (c.moveToFirst()) c.getLong(0) else null
-    }
   }
 
   override fun getPostDetail(sha256: String): PostDetail? {
@@ -513,33 +640,32 @@ class SqliteVaultIndex(
       updatedAt = c.getLong(8)
     }
 
-    val tags = ArrayList<Tag>()
+    val tagRows = ArrayList<Triple<String, TagNamespace, String>>()
     db.rawQuery(
       """
-      SELECT t.namespace, t.name
+      SELECT t.id, t.namespace, t.name
       FROM tags t
       INNER JOIN post_tags pt ON pt.tag_id = t.id
-      WHERE pt.post_sha256 = ? AND pt.is_active = 1
+      WHERE pt.post_sha256 = ? AND pt.is_active = 1 AND t.deleted_at IS NULL AND t.state_ts > ? AND t.name != ''
       """.trimIndent(),
-      arrayOf(sha256),
+      arrayOf(sha256, UNSET_TS.toString()),
     ).use { c ->
       while (c.moveToNext()) {
-        tags.add(Tag(TagNamespace.fromExactKey(c.getString(0)), c.getString(1)))
+        tagRows.add(Triple(c.getString(0), TagNamespace.fromExactKey(c.getString(1)), c.getString(2)))
       }
     }
 
+    val aliasesByTagId = loadActiveAliasesMap(db, tagRows.map { it.first })
+    val tags = tagRows.map { (id, ns, name) ->
+      TagEntity(id = id, namespace = ns, name = name, aliases = aliasesByTagId[id].orEmpty())
+    }.sorted()
+
     val sources = ArrayList<String>()
     db.rawQuery(
-      """
-      SELECT url FROM post_sources
-      WHERE post_sha256 = ? AND is_active = 1
-      ORDER BY url ASC
-      """.trimIndent(),
+      "SELECT url FROM post_sources WHERE post_sha256 = ? AND is_active = 1 ORDER BY url ASC",
       arrayOf(sha256),
     ).use { c ->
-      while (c.moveToNext()) {
-        sources.add(c.getString(0))
-      }
+      while (c.moveToNext()) sources.add(c.getString(0))
     }
 
     return PostDetail(
@@ -553,7 +679,7 @@ class SqliteVaultIndex(
       note = note,
       createdAt = createdAt,
       updatedAt = updatedAt,
-      tags = tags.sorted(),
+      tags = tags,
       sources = sources,
     )
   }
@@ -563,79 +689,195 @@ class SqliteVaultIndex(
     db.rawQuery(
       "SELECT 1 FROM posts WHERE sha256 = ? AND deleted_at IS NULL AND state_ts > ? LIMIT 1",
       arrayOf(sha256, UNSET_TS.toString()),
+    ).use { c -> return c.moveToFirst() }
+  }
+
+  override fun getTagById(tagId: String): TagEntity? {
+    val db = readableDatabase
+    db.rawQuery(
+      "SELECT id, namespace, name FROM tags WHERE id = ? AND deleted_at IS NULL AND state_ts > ? AND name != ''",
+      arrayOf(tagId, UNSET_TS.toString()),
     ).use { c ->
-      return c.moveToFirst()
+      if (!c.moveToFirst()) return null
+      val id = c.getString(0)
+      val ns = TagNamespace.fromExactKey(c.getString(1))
+      val name = c.getString(2)
+      val aliases = loadActiveAliasesMap(db, listOf(id))[id].orEmpty()
+      return TagEntity(id = id, namespace = ns, name = name, aliases = aliases)
     }
   }
 
-  override fun getAllTagsWithCounts(namespace: TagNamespace?, filterPrefix: String?): List<TagWithCount> {
+  override fun findTagByExact(namespace: TagNamespace, name: String): TagEntity? {
+    val norm = normalizeTagName(name)
+    if (norm.isEmpty()) return null
     val db = readableDatabase
-    val whereParts = ArrayList<String>()
-    val args = ArrayList<String>()
-    args.add(UNSET_TS.toString())
-
-    if (namespace != null) {
-      whereParts.add("t.namespace = ?")
-      args.add(namespace.key)
+    db.rawQuery(
+      "SELECT id FROM tags WHERE namespace = ? AND name = ? AND deleted_at IS NULL AND state_ts > ? LIMIT 1",
+      arrayOf(namespace.key, norm, UNSET_TS.toString()),
+    ).use { c ->
+      if (!c.moveToFirst()) return null
+      return getTagById(c.getString(0))
     }
+  }
 
-    val needle = filterPrefix?.trim()?.lowercase().orEmpty()
-    if (needle.isNotEmpty()) {
-      whereParts.add("(t.name LIKE ? OR (t.namespace || ':' || t.name) LIKE ?)")
-      val like = "%$needle%"
-      args.add(like)
-      args.add(like)
+  override fun findTagsMatchingTerm(term: String, namespace: TagNamespace?): List<TagEntity> {
+    val norm = normalizeTagName(term)
+    if (norm.isEmpty()) return emptyList()
+    val db = readableDatabase
+
+    val args = ArrayList<String>().apply {
+      add(UNSET_TS.toString())
+      add(UNSET_TS.toString())
+      add(norm)
+      add(norm)
+      if (namespace != null) add(namespace.key)
     }
+    val nsClause = if (namespace != null) "AND t.namespace = ?" else ""
 
-    val whereSql = if (whereParts.isEmpty()) "" else "WHERE ${whereParts.joinToString(" AND ")}"
-    val out = ArrayList<TagWithCount>()
+    val rows = ArrayList<Pair<TagEntity, Int>>()
+    val idMeta = ArrayList<Triple<String, TagNamespace, String>>()
+    val counts = HashMap<String, Int>()
     db.rawQuery(
       """
-      SELECT t.namespace, t.name, COUNT(pt.post_sha256) AS cnt
+      SELECT t.id, t.namespace, t.name,
+        (SELECT COUNT(*) FROM post_tags pt
+         INNER JOIN posts p ON p.sha256 = pt.post_sha256
+         WHERE pt.tag_id = t.id AND pt.is_active = 1 AND p.deleted_at IS NULL AND p.state_ts > ?) AS cnt
       FROM tags t
-      INNER JOIN post_tags pt ON pt.tag_id = t.id AND pt.is_active = 1
-      INNER JOIN posts p ON p.sha256 = pt.post_sha256 AND p.deleted_at IS NULL AND p.state_ts > ?
-      $whereSql
-      GROUP BY t.id
-      ORDER BY cnt DESC, t.namespace ASC, t.name ASC
+      WHERE t.deleted_at IS NULL AND t.state_ts > ? AND t.name != ''
+        AND (
+          t.name = ?
+          OR EXISTS (SELECT 1 FROM tag_aliases ta WHERE ta.tag_id = t.id AND ta.is_active = 1 AND ta.alias = ?)
+        )
+        $nsClause
       """.trimIndent(),
       args.toTypedArray(),
     ).use { c ->
       while (c.moveToNext()) {
-        out.add(
-          TagWithCount(
-            tag = Tag(TagNamespace.fromExactKey(c.getString(0)), c.getString(1)),
-            postCount = c.getInt(2),
-          ),
-        )
+        val id = c.getString(0)
+        idMeta.add(Triple(id, TagNamespace.fromExactKey(c.getString(1)), c.getString(2)))
+        counts[id] = c.getInt(3)
       }
     }
-    return out.sortedWith(compareByDescending<TagWithCount> { it.postCount }.thenBy { it.tag })
+
+    val aliasesById = loadActiveAliasesMap(db, idMeta.map { it.first })
+    for ((id, ns, name) in idMeta) {
+      rows.add(TagEntity(id, ns, name, aliasesById[id].orEmpty()) to (counts[id] ?: 0))
+    }
+
+    return rows
+      .sortedWith(
+        compareByDescending<Pair<TagEntity, Int>> { it.first.name == norm }
+          .thenByDescending { it.second }
+          .thenBy { it.first },
+      )
+      .map { it.first }
+  }
+
+  override fun getPostShasForTag(tagId: String): List<String> {
+    val db = readableDatabase
+    val out = ArrayList<String>()
+    db.rawQuery(
+      """
+      SELECT pt.post_sha256
+      FROM post_tags pt
+      INNER JOIN posts p ON p.sha256 = pt.post_sha256
+      WHERE pt.tag_id = ? AND pt.is_active = 1 AND p.deleted_at IS NULL AND p.state_ts > ?
+      """.trimIndent(),
+      arrayOf(tagId, UNSET_TS.toString()),
+    ).use { c ->
+      while (c.moveToNext()) out.add(c.getString(0))
+    }
+    return out
+  }
+
+  override fun getAllTagsWithCounts(
+    namespace: TagNamespace?,
+    filterQuery: String?,
+    includeUnused: Boolean,
+  ): List<TagWithCount> {
+    val db = readableDatabase
+    val args = ArrayList<String>().apply {
+      add(UNSET_TS.toString())
+      add(UNSET_TS.toString())
+      if (namespace != null) add(namespace.key)
+    }
+    val nsClause = if (namespace != null) "AND t.namespace = ?" else ""
+
+    val rawRows = ArrayList<Pair<Triple<String, TagNamespace, String>, Int>>()
+    db.rawQuery(
+      """
+      SELECT t.id, t.namespace, t.name,
+        (SELECT COUNT(*) FROM post_tags pt
+         INNER JOIN posts p ON p.sha256 = pt.post_sha256
+         WHERE pt.tag_id = t.id AND pt.is_active = 1 AND p.deleted_at IS NULL AND p.state_ts > ?) AS cnt
+      FROM tags t
+      WHERE t.deleted_at IS NULL AND t.state_ts > ? AND t.name != ''
+        $nsClause
+      """.trimIndent(),
+      args.toTypedArray(),
+    ).use { c ->
+      while (c.moveToNext()) {
+        val cnt = c.getInt(3)
+        if (!includeUnused && cnt == 0) continue
+        rawRows.add(Triple(c.getString(0), TagNamespace.fromExactKey(c.getString(1)), c.getString(2)) to cnt)
+      }
+    }
+
+    val aliasesById = loadActiveAliasesMap(db, rawRows.map { it.first.first })
+    val needle = filterQuery?.trim()?.lowercase().orEmpty()
+
+    return rawRows
+      .mapNotNull { (meta, cnt) ->
+        val entity = TagEntity(meta.first, meta.second, meta.third, aliasesById[meta.first].orEmpty())
+        if (needle.isEmpty()) {
+          TagWithCount(entity, cnt, matchedAlias = null)
+        } else {
+          val exactName = entity.name == needle || entity.qualified == needle
+          val exactAlias = entity.aliases.firstOrNull { it == needle }
+          val partialName = entity.name.contains(needle) || entity.qualified.contains(needle)
+          val partialAlias = entity.aliases.firstOrNull { it.contains(needle) }
+          when {
+            exactName -> TagWithCount(entity, cnt, matchedAlias = null)
+            exactAlias != null -> TagWithCount(entity, cnt, matchedAlias = exactAlias)
+            partialName -> TagWithCount(entity, cnt, matchedAlias = null)
+            partialAlias != null -> TagWithCount(entity, cnt, matchedAlias = partialAlias)
+            else -> null
+          }
+        }
+      }
+      .sortedWith(
+        compareByDescending<TagWithCount> { needle.isNotEmpty() && (it.tag.name == needle || it.matchedAlias == needle) }
+          .thenByDescending { needle.isNotEmpty() && (it.tag.name.startsWith(needle) || it.matchedAlias?.startsWith(needle) == true) }
+          .thenByDescending { it.postCount }
+          .thenBy { it.tag },
+      )
   }
 
   override fun suggestTags(rawPrefix: String, limit: Int): List<TagWithCount> {
     val trimmed = rawPrefix.trim().lowercase()
     if (trimmed.isEmpty()) {
-      return getAllTagsWithCounts().take(limit)
+      return getAllTagsWithCounts(includeUnused = true).take(limit)
     }
     val colonIdx = trimmed.indexOf(':')
     return if (colonIdx > 0) {
       val ns = TagNamespace.fromKeyOrShorthand(trimmed.substring(0, colonIdx))
       val namePart = normalizeTagName(trimmed.substring(colonIdx + 1))
       if (ns != null) {
-        getAllTagsWithCounts(namespace = ns, filterPrefix = namePart).take(limit)
+        getAllTagsWithCounts(namespace = ns, filterQuery = namePart, includeUnused = true).take(limit)
       } else {
-        getAllTagsWithCounts(filterPrefix = trimmed).take(limit)
+        getAllTagsWithCounts(filterQuery = trimmed, includeUnused = true).take(limit)
       }
     } else {
-      getAllTagsWithCounts(filterPrefix = trimmed).take(limit)
+      getAllTagsWithCounts(filterQuery = normalizeTagName(trimmed), includeUnused = true).take(limit)
     }
   }
 
-  override fun getAllActivePostsForExport(): List<PostDetail> {
-    val summaries = searchPosts(SearchQuery(sortOrder = SortOrder.NEWEST))
-    return summaries.mapNotNull { getPostDetail(it.sha256) }
-  }
+  override fun getAllActiveTagsForExport(): List<TagEntity> =
+    getAllTagsWithCounts(includeUnused = true).map { it.tag }.sorted()
+
+  override fun getAllActivePostsForExport(): List<PostDetail> =
+    searchPosts(SearchQuery(sortOrder = SortOrder.NEWEST)).mapNotNull { getPostDetail(it.sha256) }
 
   override fun getStats(deviceId: String): VaultStats {
     val db = readableDatabase
@@ -653,12 +895,7 @@ class SqliteVaultIndex(
 
     var tagCount = 0
     db.rawQuery(
-      """
-      SELECT COUNT(DISTINCT pt.tag_id)
-      FROM post_tags pt
-      INNER JOIN posts p ON p.sha256 = pt.post_sha256
-      WHERE pt.is_active = 1 AND p.deleted_at IS NULL AND p.state_ts > ?
-      """.trimIndent(),
+      "SELECT COUNT(*) FROM tags WHERE deleted_at IS NULL AND state_ts > ? AND name != ''",
       arrayOf(UNSET_TS.toString()),
     ).use { c ->
       if (c.moveToFirst()) tagCount = c.getInt(0)
@@ -678,9 +915,27 @@ class SqliteVaultIndex(
     )
   }
 
+  private fun loadActiveAliasesMap(db: SQLiteDatabase, tagIds: List<String>): Map<String, List<String>> {
+    if (tagIds.isEmpty()) return emptyMap()
+    val result = HashMap<String, MutableList<String>>()
+    // Chunk to stay safely below SQLite's max bind-parameter limit.
+    for (chunk in tagIds.chunked(400)) {
+      val placeholders = chunk.joinToString(",") { "?" }
+      db.rawQuery(
+        "SELECT tag_id, alias FROM tag_aliases WHERE is_active = 1 AND tag_id IN ($placeholders) ORDER BY alias ASC",
+        chunk.toTypedArray(),
+      ).use { c ->
+        while (c.moveToNext()) {
+          result.getOrPut(c.getString(0)) { ArrayList() }.add(c.getString(1))
+        }
+      }
+    }
+    return result
+  }
+
   companion object {
     private const val DB_NAME = "heliotrope_index.db"
-    private const val DB_VERSION = 1
+    private const val DB_VERSION = 2
     private const val UNSET_TS = Long.MIN_VALUE
   }
 }

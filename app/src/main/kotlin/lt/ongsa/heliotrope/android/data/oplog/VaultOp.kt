@@ -4,11 +4,13 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import lt.ongsa.heliotrope.android.domain.model.PostDetail
+import lt.ongsa.heliotrope.android.domain.model.TagEntity
 
-const val CURRENT_VAULT_SCHEMA_VERSION = 1
+const val CURRENT_VAULT_SCHEMA_VERSION = 2
 
 @Serializable
 enum class VaultOpType {
+  // Post operations
   @SerialName("post_upsert") POST_UPSERT,
   @SerialName("post_delete") POST_DELETE,
   @SerialName("post_set_note") POST_SET_NOTE,
@@ -16,6 +18,11 @@ enum class VaultOpType {
   @SerialName("post_tag_remove") POST_TAG_REMOVE,
   @SerialName("post_source_add") POST_SOURCE_ADD,
   @SerialName("post_source_remove") POST_SOURCE_REMOVE,
+  // First-class Tag entity operations
+  @SerialName("tag_upsert") TAG_UPSERT,
+  @SerialName("tag_delete") TAG_DELETE,
+  @SerialName("tag_alias_add") TAG_ALIAS_ADD,
+  @SerialName("tag_alias_remove") TAG_ALIAS_REMOVE,
 }
 
 /**
@@ -28,7 +35,8 @@ data class VaultOp(
   val ts: Long,
   val deviceId: String,
   val type: VaultOpType,
-  val postSha256: String,
+  /** Target post SHA-256 (empty string for standalone tag-entity operations). */
+  val postSha256: String = "",
   // POST_UPSERT fields
   val mimeType: String? = null,
   val ext: String? = null,
@@ -39,9 +47,11 @@ data class VaultOp(
   val createdAt: Long? = null,
   // POST_SET_NOTE field (null note clears the note)
   val note: String? = null,
-  // POST_TAG_ADD / POST_TAG_REMOVE fields
+  // Tag entity & post-tag fields (tagId is canonical in v2; tagNamespace+tagName also supported for v1 compat)
+  val tagId: String? = null,
   val tagNamespace: String? = null,
   val tagName: String? = null,
+  val alias: String? = null,
   // POST_SOURCE_ADD / POST_SOURCE_REMOVE field
   val sourceUrl: String? = null,
 )
@@ -55,9 +65,18 @@ data class VaultManifest(
 )
 
 @Serializable
-data class SnapshotTag(
+data class SnapshotTagRef(
+  val id: String? = null,
   val namespace: String,
   val name: String,
+)
+
+@Serializable
+data class SnapshotTagEntity(
+  val id: String,
+  val namespace: String,
+  val name: String,
+  val aliases: List<String> = emptyList(),
 )
 
 @Serializable
@@ -73,7 +92,7 @@ data class SnapshotPost(
   val note: String? = null,
   val createdAt: Long,
   val updatedAt: Long,
-  val tags: List<SnapshotTag>,
+  val tags: List<SnapshotTagRef>,
   val sources: List<String>,
 )
 
@@ -82,13 +101,27 @@ data class VaultSnapshot(
   val schemaVersion: Int = CURRENT_VAULT_SCHEMA_VERSION,
   val exportedAt: Long,
   val deviceId: String,
+  val tags: List<SnapshotTagEntity> = emptyList(),
   val posts: List<SnapshotPost>,
 )
 
-fun snapshotFromPosts(deviceId: String, exportedAt: Long, posts: List<PostDetail>): VaultSnapshot =
+fun snapshotFromVault(
+  deviceId: String,
+  exportedAt: Long,
+  allTags: List<TagEntity>,
+  posts: List<PostDetail>,
+): VaultSnapshot =
   VaultSnapshot(
     exportedAt = exportedAt,
     deviceId = deviceId,
+    tags = allTags.sorted().map { t ->
+      SnapshotTagEntity(
+        id = t.id,
+        namespace = t.namespace.key,
+        name = t.name,
+        aliases = t.aliases.sorted(),
+      )
+    },
     posts = posts.map { p ->
       SnapshotPost(
         sha256 = p.sha256,
@@ -102,7 +135,7 @@ fun snapshotFromPosts(deviceId: String, exportedAt: Long, posts: List<PostDetail
         note = p.note,
         createdAt = p.createdAt,
         updatedAt = p.updatedAt,
-        tags = p.tags.sorted().map { SnapshotTag(it.namespace.key, it.name) },
+        tags = p.tags.sorted().map { SnapshotTagRef(it.id, it.namespace.key, it.name) },
         sources = p.sources.sorted(),
       )
     },

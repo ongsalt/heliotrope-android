@@ -30,26 +30,56 @@ enum class TagNamespace(val key: String, val label: String, val sortOrder: Int) 
   }
 }
 
+/**
+ * Parsed tag draft from user input (before resolving to an existing or newly created [TagEntity]).
+ * When [explicitNamespace] is null, callers can match existing tags across ANY namespace or alias
+ * before defaulting to [TagNamespace.GENERAL].
+ */
+data class ParsedTagInput(
+  val explicitNamespace: TagNamespace?,
+  val name: String,
+) {
+  val effectiveNamespace: TagNamespace
+    get() = explicitNamespace ?: TagNamespace.GENERAL
+
+  val displayText: String
+    get() = if (explicitNamespace == null || explicitNamespace == TagNamespace.GENERAL) {
+      name
+    } else {
+      "${explicitNamespace.key}:$name"
+    }
+}
+
+/**
+ * First-class Tag entity with a stable immutable [id], mutable [namespace] & [name] (for lossless
+ * renames and re-namespacing across all tagged posts), and normalized [aliases].
+ */
 @Serializable
-data class Tag(
+data class TagEntity(
+  val id: String,
   val namespace: TagNamespace,
   val name: String,
-) : Comparable<Tag> {
+  val aliases: List<String> = emptyList(),
+) : Comparable<TagEntity> {
   val qualified: String
     get() = "${namespace.key}:$name"
 
   val displayText: String
     get() = if (namespace == TagNamespace.GENERAL) name else qualified
 
-  override fun compareTo(other: Tag): Int {
+  override fun compareTo(other: TagEntity): Int {
     val nsCmp = namespace.sortOrder.compareTo(other.namespace.sortOrder)
-    return if (nsCmp != 0) nsCmp else name.compareTo(other.name)
+    if (nsCmp != 0) return nsCmp
+    val nameCmp = name.compareTo(other.name)
+    return if (nameCmp != 0) nameCmp else id.compareTo(other.id)
   }
 }
 
 data class TagWithCount(
-  val tag: Tag,
+  val tag: TagEntity,
   val postCount: Int,
+  /** Non-null when this suggestion matched via one of the tag's aliases. */
+  val matchedAlias: String? = null,
 )
 
 enum class SortOrder {
@@ -58,11 +88,32 @@ enum class SortOrder {
 }
 
 /**
- * Search query abstraction. v1 evaluates [requiredTags] as an AND query; v2 can extend this
- * into a full booru AST (OR, negation, wildcards, meta-filters) without changing UI contracts.
+ * Individual search criterion in a booru query.
+ */
+sealed interface SearchFilter {
+  /** Matches posts tagged with this exact [TagEntity] by stable `tag.id`. */
+  data class ByTag(val tag: TagEntity) : SearchFilter
+
+  /**
+   * Matches posts having ANY active tag (across all namespaces, or [namespace] if explicitly given)
+   * whose canonical name or alias equals [term]. Lets users search `miku` or `mika_pikazo`
+   * without typing `character:` or `artist:` every time.
+   */
+  data class ByTerm(
+    val term: String,
+    val namespace: TagNamespace? = null,
+  ) : SearchFilter {
+    val displayText: String
+      get() = if (namespace == null) term else "${namespace.key}:$term"
+  }
+}
+
+/**
+ * Search query abstraction. v1 evaluates [filters] as an AND query; v2 can extend this into a full
+ * booru AST (OR, negation, wildcards, meta-filters) without changing UI contracts.
  */
 data class SearchQuery(
-  val requiredTags: List<Tag> = emptyList(),
+  val filters: List<SearchFilter> = emptyList(),
   val sortOrder: SortOrder = SortOrder.NEWEST,
 )
 
@@ -91,7 +142,7 @@ data class PostDetail(
   val note: String?,
   val createdAt: Long,
   val updatedAt: Long,
-  val tags: List<Tag>,
+  val tags: List<TagEntity>,
   val sources: List<String>,
 ) {
   val mediaRelativePath: String

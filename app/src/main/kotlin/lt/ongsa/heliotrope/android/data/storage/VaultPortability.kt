@@ -23,8 +23,11 @@ import lt.ongsa.heliotrope.android.data.oplog.decodeOpLine
 import lt.ongsa.heliotrope.android.data.oplog.decodeSnapshot
 import lt.ongsa.heliotrope.android.data.oplog.encodeManifest
 import lt.ongsa.heliotrope.android.data.oplog.encodeSnapshot
-import lt.ongsa.heliotrope.android.data.oplog.snapshotFromPosts
+import lt.ongsa.heliotrope.android.data.oplog.snapshotFromVault
+import lt.ongsa.heliotrope.android.domain.model.TagNamespace
+import lt.ongsa.heliotrope.android.domain.util.legacyTagId
 import lt.ongsa.heliotrope.android.domain.util.nextUlid
+import lt.ongsa.heliotrope.android.domain.util.normalizeTagName
 
 data class ExportSummary(
   val postCount: Int,
@@ -56,7 +59,8 @@ class VaultPortability(
   fun exportToZip(output: OutputStream, nowMillis: Long = System.currentTimeMillis()): ExportSummary {
     val manifest = opLogStore.ensureInitialized(nowMillis).copy(exportedAt = nowMillis)
     val posts = index.getAllActivePostsForExport()
-    val snapshot = snapshotFromPosts(manifest.deviceId, nowMillis, posts)
+    val allTags = index.getAllActiveTagsForExport()
+    val snapshot = snapshotFromVault(manifest.deviceId, nowMillis, allTags, posts)
     val opFiles = opLogStore.listOpLogFiles()
 
     var mediaWritten = 0
@@ -101,7 +105,8 @@ class VaultPortability(
     targetDir.mkdirs()
     val manifest = opLogStore.ensureInitialized(nowMillis).copy(exportedAt = nowMillis)
     val posts = index.getAllActivePostsForExport()
-    val snapshot = snapshotFromPosts(manifest.deviceId, nowMillis, posts)
+    val allTags = index.getAllActiveTagsForExport()
+    val snapshot = snapshotFromVault(manifest.deviceId, nowMillis, allTags, posts)
     val opFiles = opLogStore.listOpLogFiles()
 
     File(targetDir, "vault.json").writeText(
@@ -264,6 +269,37 @@ class VaultPortability(
 
     val origin = snapshot.deviceId.ifBlank { "snapshot_import" }
     val out = ArrayList<VaultOp>()
+    val declaredTagIds = HashSet<String>()
+
+    // Restore first-class tag entities and aliases (v2 snapshots)
+    for (t in snapshot.tags) {
+      declaredTagIds.add(t.id)
+      out.add(
+        VaultOp(
+          opId = nextUlid(nowMillis),
+          ts = snapshot.exportedAt,
+          deviceId = origin,
+          type = VaultOpType.TAG_UPSERT,
+          tagId = t.id,
+          tagNamespace = t.namespace,
+          tagName = t.name,
+          createdAt = snapshot.exportedAt,
+        ),
+      )
+      for (alias in t.aliases) {
+        out.add(
+          VaultOp(
+            opId = nextUlid(nowMillis),
+            ts = snapshot.exportedAt,
+            deviceId = origin,
+            type = VaultOpType.TAG_ALIAS_ADD,
+            tagId = t.id,
+            alias = alias,
+          ),
+        )
+      }
+    }
+
     for (p in snapshot.posts) {
       val ts = p.updatedAt.coerceAtLeast(p.createdAt)
       out.add(
@@ -295,6 +331,23 @@ class VaultPortability(
         )
       }
       for (t in p.tags) {
+        val ns = TagNamespace.fromExactKey(t.namespace)
+        val norm = normalizeTagName(t.name)
+        val tid = t.id ?: legacyTagId(ns, norm)
+        if (declaredTagIds.add(tid)) {
+          out.add(
+            VaultOp(
+              opId = nextUlid(nowMillis),
+              ts = ts,
+              deviceId = origin,
+              type = VaultOpType.TAG_UPSERT,
+              tagId = tid,
+              tagNamespace = ns.key,
+              tagName = norm,
+              createdAt = ts,
+            ),
+          )
+        }
         out.add(
           VaultOp(
             opId = nextUlid(nowMillis),
@@ -302,8 +355,9 @@ class VaultPortability(
             deviceId = origin,
             type = VaultOpType.POST_TAG_ADD,
             postSha256 = p.sha256,
-            tagNamespace = t.namespace,
-            tagName = t.name,
+            tagId = tid,
+            tagNamespace = ns.key,
+            tagName = norm,
           ),
         )
       }
@@ -382,7 +436,8 @@ class SafPortabilityBridge(
     val now = System.currentTimeMillis()
     val manifest = opLogStore.ensureInitialized(now).copy(exportedAt = now)
     val posts = index.getAllActivePostsForExport()
-    val snapshot = snapshotFromPosts(manifest.deviceId, now, posts)
+    val allTags = index.getAllActiveTagsForExport()
+    val snapshot = snapshotFromVault(manifest.deviceId, now, allTags, posts)
     val opFiles = opLogStore.listOpLogFiles()
 
     writeDocText(root, "vault.json", "application/json", encodeManifest(manifest))

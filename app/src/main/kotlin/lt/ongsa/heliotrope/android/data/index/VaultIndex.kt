@@ -5,12 +5,14 @@ import lt.ongsa.heliotrope.android.data.oplog.VaultOpType
 import lt.ongsa.heliotrope.android.data.oplog.isNewerStamp
 import lt.ongsa.heliotrope.android.domain.model.PostDetail
 import lt.ongsa.heliotrope.android.domain.model.PostSummary
+import lt.ongsa.heliotrope.android.domain.model.SearchFilter
 import lt.ongsa.heliotrope.android.domain.model.SearchQuery
 import lt.ongsa.heliotrope.android.domain.model.SortOrder
-import lt.ongsa.heliotrope.android.domain.model.Tag
+import lt.ongsa.heliotrope.android.domain.model.TagEntity
 import lt.ongsa.heliotrope.android.domain.model.TagNamespace
 import lt.ongsa.heliotrope.android.domain.model.TagWithCount
 import lt.ongsa.heliotrope.android.domain.model.VaultStats
+import lt.ongsa.heliotrope.android.domain.util.legacyTagId
 import lt.ongsa.heliotrope.android.domain.util.normalizeTagName
 
 /**
@@ -23,15 +25,27 @@ interface VaultIndex {
   fun searchPosts(query: SearchQuery): List<PostSummary>
   fun getPostDetail(sha256: String): PostDetail?
   fun hasActivePost(sha256: String): Boolean
-  fun getAllTagsWithCounts(namespace: TagNamespace? = null, filterPrefix: String? = null): List<TagWithCount>
+
+  fun getTagById(tagId: String): TagEntity?
+  fun findTagByExact(namespace: TagNamespace, name: String): TagEntity?
+  fun findTagsMatchingTerm(term: String, namespace: TagNamespace? = null): List<TagEntity>
+  fun getPostShasForTag(tagId: String): List<String>
+
+  fun getAllTagsWithCounts(
+    namespace: TagNamespace? = null,
+    filterQuery: String? = null,
+    includeUnused: Boolean = true,
+  ): List<TagWithCount>
+
   fun suggestTags(rawPrefix: String, limit: Int = 20): List<TagWithCount>
+  fun getAllActiveTagsForExport(): List<TagEntity>
   fun getAllActivePostsForExport(): List<PostDetail>
   fun getStats(deviceId: String): VaultStats
 }
 
 /**
- * Pure Kotlin reference implementation of the CRDT LWW / LWW-Element-Set index semantics.
- * Used directly in fast JVM unit tests to verify deterministic convergence and portability.
+ * Pure Kotlin reference implementation of the CRDT LWW / LWW-Element-Set index semantics,
+ * including first-class [TagEntity] rename/re-namespace/alias support and v1 legacy op compat.
  */
 class InMemoryVaultIndex : VaultIndex {
   private data class LwwElement(
@@ -39,6 +53,28 @@ class InMemoryVaultIndex : VaultIndex {
     var ts: Long,
     var opId: String,
   )
+
+  private data class MutableTag(
+    val id: String,
+    var namespace: TagNamespace = TagNamespace.GENERAL,
+    var name: String = "",
+    var metaTs: Long = Long.MIN_VALUE,
+    var metaOpId: String = "",
+    var deletedAt: Long? = null,
+    var stateTs: Long = Long.MIN_VALUE,
+    var stateOpId: String = "",
+    val aliases: MutableMap<String, LwwElement> = LinkedHashMap(),
+  ) {
+    fun isActive(): Boolean = deletedAt == null && stateTs != Long.MIN_VALUE && name.isNotEmpty()
+
+    fun toEntity(): TagEntity =
+      TagEntity(
+        id = id,
+        namespace = namespace,
+        name = name,
+        aliases = aliases.filterValues { it.isActive }.keys.sorted(),
+      )
+  }
 
   private data class MutablePost(
     val sha256: String,
@@ -56,12 +92,15 @@ class InMemoryVaultIndex : VaultIndex {
     var deletedAt: Long? = null,
     var stateTs: Long = Long.MIN_VALUE,
     var stateOpId: String = "",
-    val tags: MutableMap<Tag, LwwElement> = LinkedHashMap(),
+    val tagLinks: MutableMap<String, LwwElement> = LinkedHashMap(),
     val sources: MutableMap<String, LwwElement> = LinkedHashMap(),
-  )
+  ) {
+    fun isActive(): Boolean = deletedAt == null && stateTs != Long.MIN_VALUE
+  }
 
   private val appliedOpIds = HashSet<String>()
   private val posts = LinkedHashMap<String, MutablePost>()
+  private val tags = LinkedHashMap<String, MutableTag>()
 
   @Synchronized
   override fun applyOps(ops: List<VaultOp>): Int {
@@ -78,10 +117,68 @@ class InMemoryVaultIndex : VaultIndex {
   override fun clearAndReplay(ops: List<VaultOp>) {
     appliedOpIds.clear()
     posts.clear()
+    tags.clear()
     applyOps(ops)
   }
 
   private fun applySingleOp(op: VaultOp) {
+    when (op.type) {
+      VaultOpType.TAG_UPSERT -> applyTagUpsert(op)
+      VaultOpType.TAG_DELETE -> applyTagDelete(op)
+      VaultOpType.TAG_ALIAS_ADD -> applyTagAlias(op, wantActive = true)
+      VaultOpType.TAG_ALIAS_REMOVE -> applyTagAlias(op, wantActive = false)
+      VaultOpType.POST_UPSERT,
+      VaultOpType.POST_DELETE,
+      VaultOpType.POST_SET_NOTE,
+      VaultOpType.POST_TAG_ADD,
+      VaultOpType.POST_TAG_REMOVE,
+      VaultOpType.POST_SOURCE_ADD,
+      VaultOpType.POST_SOURCE_REMOVE,
+      -> applyPostOp(op)
+    }
+  }
+
+  private fun applyTagUpsert(op: VaultOp) {
+    val id = op.tagId?.takeIf { it.isNotBlank() } ?: return
+    val name = op.tagName?.let(::normalizeTagName)?.takeIf { it.isNotEmpty() } ?: return
+    val ns = TagNamespace.fromExactKey(op.tagNamespace ?: TagNamespace.GENERAL.key)
+
+    val tag = tags.getOrPut(id) { MutableTag(id = id) }
+    if (isNewerStamp(op.ts, op.opId, tag.metaTs, tag.metaOpId)) {
+      tag.namespace = ns
+      tag.name = name
+      tag.metaTs = op.ts
+      tag.metaOpId = op.opId
+    }
+    if (isNewerStamp(op.ts, op.opId, tag.stateTs, tag.stateOpId)) {
+      tag.deletedAt = null
+      tag.stateTs = op.ts
+      tag.stateOpId = op.opId
+    }
+  }
+
+  private fun applyTagDelete(op: VaultOp) {
+    val id = op.tagId?.takeIf { it.isNotBlank() } ?: return
+    val tag = tags.getOrPut(id) { MutableTag(id = id) }
+    if (isNewerStamp(op.ts, op.opId, tag.stateTs, tag.stateOpId)) {
+      tag.deletedAt = op.ts
+      tag.stateTs = op.ts
+      tag.stateOpId = op.opId
+    }
+  }
+
+  private fun applyTagAlias(op: VaultOp, wantActive: Boolean) {
+    val id = op.tagId?.takeIf { it.isNotBlank() } ?: return
+    val normalizedAlias = op.alias?.let(::normalizeTagName)?.takeIf { it.isNotEmpty() } ?: return
+    val tag = tags.getOrPut(id) { MutableTag(id = id) }
+    val existing = tag.aliases[normalizedAlias]
+    if (existing == null || isNewerStamp(op.ts, op.opId, existing.ts, existing.opId)) {
+      tag.aliases[normalizedAlias] = LwwElement(wantActive, op.ts, op.opId)
+    }
+  }
+
+  private fun applyPostOp(op: VaultOp) {
+    if (op.postSha256.isBlank()) return
     val post = posts.getOrPut(op.postSha256) {
       MutablePost(
         sha256 = op.postSha256,
@@ -89,10 +186,7 @@ class InMemoryVaultIndex : VaultIndex {
         updatedAt = op.ts,
       )
     }
-
-    if (op.ts > post.updatedAt) {
-      post.updatedAt = op.ts
-    }
+    if (op.ts > post.updatedAt) post.updatedAt = op.ts
 
     when (op.type) {
       VaultOpType.POST_UPSERT -> {
@@ -132,15 +226,11 @@ class InMemoryVaultIndex : VaultIndex {
       }
 
       VaultOpType.POST_TAG_ADD, VaultOpType.POST_TAG_REMOVE -> {
-        val rawName = op.tagName ?: return
-        val ns = TagNamespace.fromExactKey(op.tagNamespace ?: TagNamespace.GENERAL.key)
-        val normalized = normalizeTagName(rawName)
-        if (normalized.isEmpty()) return
-        val tag = Tag(ns, normalized)
+        val resolvedTagId = resolveTagIdFromPostOp(op) ?: return
         val wantActive = op.type == VaultOpType.POST_TAG_ADD
-        val existing = post.tags[tag]
+        val existing = post.tagLinks[resolvedTagId]
         if (existing == null || isNewerStamp(op.ts, op.opId, existing.ts, existing.opId)) {
-          post.tags[tag] = LwwElement(wantActive, op.ts, op.opId)
+          post.tagLinks[resolvedTagId] = LwwElement(wantActive, op.ts, op.opId)
         }
       }
 
@@ -152,21 +242,84 @@ class InMemoryVaultIndex : VaultIndex {
           post.sources[url] = LwwElement(wantActive, op.ts, op.opId)
         }
       }
+
+      else -> Unit
     }
+  }
+
+  private fun resolveTagIdFromPostOp(op: VaultOp): String? {
+    val explicitId = op.tagId?.takeIf { it.isNotBlank() }
+    if (explicitId != null) {
+      // Ensure placeholder tag row exists if POST_TAG_ADD arrives before TAG_UPSERT out-of-order.
+      val existing = tags.getOrPut(explicitId) { MutableTag(id = explicitId) }
+      if (existing.name.isEmpty() && !op.tagName.isNullOrBlank()) {
+        val norm = normalizeTagName(op.tagName)
+        if (norm.isNotEmpty()) {
+          existing.namespace = TagNamespace.fromExactKey(op.tagNamespace ?: TagNamespace.GENERAL.key)
+          existing.name = norm
+          if (existing.stateTs == Long.MIN_VALUE) {
+            existing.stateTs = op.ts
+            existing.stateOpId = op.opId
+            existing.metaTs = op.ts
+            existing.metaOpId = op.opId
+          }
+        }
+      }
+      return explicitId
+    }
+
+    // Backwards compatibility for v1 ops that only carried (tagNamespace, tagName)
+    val rawName = op.tagName ?: return null
+    val norm = normalizeTagName(rawName).takeIf { it.isNotEmpty() } ?: return null
+    val ns = TagNamespace.fromExactKey(op.tagNamespace ?: TagNamespace.GENERAL.key)
+    val legId = legacyTagId(ns, norm)
+    val tag = tags.getOrPut(legId) {
+      MutableTag(
+        id = legId,
+        namespace = ns,
+        name = norm,
+        metaTs = Long.MIN_VALUE + 1,
+        metaOpId = "",
+        deletedAt = null,
+        stateTs = Long.MIN_VALUE + 1,
+        stateOpId = "",
+      )
+    }
+    if (tag.name.isEmpty()) {
+      tag.namespace = ns
+      tag.name = norm
+    }
+    return legId
   }
 
   @Synchronized
   override fun searchPosts(query: SearchQuery): List<PostSummary> {
-    val required = query.requiredTags.toSet()
-    val matched = posts.values.filter { p ->
-      if (p.deletedAt != null || p.stateTs == Long.MIN_VALUE) return@filter false
-      if (required.isEmpty()) return@filter true
-      required.all { req -> p.tags[req]?.isActive == true }
+    val filterTagIdSets: List<Set<String>> = query.filters.map { filter ->
+      when (filter) {
+        is SearchFilter.ByTag -> {
+          val t = tags[filter.tag.id]
+          if (t != null && t.isActive()) setOf(t.id) else emptySet()
+        }
+        is SearchFilter.ByTerm -> {
+          findTagsMatchingTerm(filter.term, filter.namespace).map { it.id }.toSet()
+        }
+      }
     }
+
+    if (filterTagIdSets.any { it.isEmpty() }) return emptyList()
+
+    val matched = posts.values.filter { p ->
+      if (!p.isActive()) return@filter false
+      filterTagIdSets.all { allowedIds ->
+        allowedIds.any { tagId -> p.tagLinks[tagId]?.isActive == true }
+      }
+    }
+
     val sorted = when (query.sortOrder) {
       SortOrder.NEWEST -> matched.sortedWith(compareByDescending<MutablePost> { it.createdAt }.thenBy { it.sha256 })
       SortOrder.OLDEST -> matched.sortedWith(compareBy<MutablePost> { it.createdAt }.thenBy { it.sha256 })
     }
+
     return sorted.map { p ->
       PostSummary(
         sha256 = p.sha256,
@@ -184,86 +337,159 @@ class InMemoryVaultIndex : VaultIndex {
   @Synchronized
   override fun getPostDetail(sha256: String): PostDetail? {
     val p = posts[sha256] ?: return null
-    if (p.deletedAt != null || p.stateTs == Long.MIN_VALUE) return null
+    if (!p.isActive()) return null
     return p.toDetail()
   }
 
   @Synchronized
-  override fun hasActivePost(sha256: String): Boolean {
-    val p = posts[sha256] ?: return false
-    return p.deletedAt == null && p.stateTs != Long.MIN_VALUE
+  override fun hasActivePost(sha256: String): Boolean = posts[sha256]?.isActive() == true
+
+  @Synchronized
+  override fun getTagById(tagId: String): TagEntity? =
+    tags[tagId]?.takeIf { it.isActive() }?.toEntity()
+
+  @Synchronized
+  override fun findTagByExact(namespace: TagNamespace, name: String): TagEntity? {
+    val norm = normalizeTagName(name)
+    return tags.values
+      .firstOrNull { it.isActive() && it.namespace == namespace && it.name == norm }
+      ?.toEntity()
   }
 
   @Synchronized
-  override fun getAllTagsWithCounts(namespace: TagNamespace?, filterPrefix: String?): List<TagWithCount> {
-    val counts = LinkedHashMap<Tag, Int>()
-    for (p in posts.values) {
-      if (p.deletedAt != null || p.stateTs == Long.MIN_VALUE) continue
-      for ((tag, elem) in p.tags) {
-        if (!elem.isActive) continue
-        if (namespace != null && tag.namespace != namespace) continue
-        counts[tag] = (counts[tag] ?: 0) + 1
+  override fun findTagsMatchingTerm(term: String, namespace: TagNamespace?): List<TagEntity> {
+    val norm = normalizeTagName(term)
+    if (norm.isEmpty()) return emptyList()
+    val postCounts = computePostCountsByTagId()
+
+    return tags.values
+      .filter { t ->
+        if (!t.isActive()) return@filter false
+        if (namespace != null && t.namespace != namespace) return@filter false
+        t.name == norm || t.aliases[norm]?.isActive == true
       }
-    }
-    val needle = filterPrefix?.trim()?.lowercase().orEmpty()
-    return counts.entries
-      .filter { (tag, _) ->
-        needle.isEmpty() || tag.name.contains(needle) || tag.qualified.contains(needle)
+      .sortedWith(
+        compareByDescending<MutableTag> { it.name == norm }
+          .thenByDescending { postCounts[it.id] ?: 0 }
+          .thenBy { it.toEntity() },
+      )
+      .map { it.toEntity() }
+  }
+
+  @Synchronized
+  override fun getPostShasForTag(tagId: String): List<String> =
+    posts.values
+      .filter { it.isActive() && it.tagLinks[tagId]?.isActive == true }
+      .map { it.sha256 }
+
+  @Synchronized
+  override fun getAllTagsWithCounts(
+    namespace: TagNamespace?,
+    filterQuery: String?,
+    includeUnused: Boolean,
+  ): List<TagWithCount> {
+    val postCounts = computePostCountsByTagId()
+    val needle = filterQuery?.trim()?.lowercase().orEmpty()
+
+    return tags.values
+      .filter { t ->
+        if (!t.isActive()) return@filter false
+        if (namespace != null && t.namespace != namespace) return@filter false
+        if (!includeUnused && (postCounts[t.id] ?: 0) == 0) return@filter false
+        true
       }
-      .map { (tag, count) -> TagWithCount(tag, count) }
-      .sortedWith(compareByDescending<TagWithCount> { it.postCount }.thenBy { it.tag })
+      .mapNotNull { t ->
+        val entity = t.toEntity()
+        if (needle.isEmpty()) {
+          TagWithCount(entity, postCounts[t.id] ?: 0, matchedAlias = null)
+        } else {
+          val exactName = entity.name == needle || entity.qualified == needle
+          val exactAlias = entity.aliases.firstOrNull { it == needle }
+          val partialName = entity.name.contains(needle) || entity.qualified.contains(needle)
+          val partialAlias = entity.aliases.firstOrNull { it.contains(needle) }
+          when {
+            exactName -> TagWithCount(entity, postCounts[t.id] ?: 0, matchedAlias = null)
+            exactAlias != null -> TagWithCount(entity, postCounts[t.id] ?: 0, matchedAlias = exactAlias)
+            partialName -> TagWithCount(entity, postCounts[t.id] ?: 0, matchedAlias = null)
+            partialAlias != null -> TagWithCount(entity, postCounts[t.id] ?: 0, matchedAlias = partialAlias)
+            else -> null
+          }
+        }
+      }
+      .sortedWith(
+        compareByDescending<TagWithCount> { needle.isNotEmpty() && (it.tag.name == needle || it.matchedAlias == needle) }
+          .thenByDescending { needle.isNotEmpty() && (it.tag.name.startsWith(needle) || it.matchedAlias?.startsWith(needle) == true) }
+          .thenByDescending { it.postCount }
+          .thenBy { it.tag },
+      )
   }
 
   @Synchronized
   override fun suggestTags(rawPrefix: String, limit: Int): List<TagWithCount> {
     val trimmed = rawPrefix.trim().lowercase()
     if (trimmed.isEmpty()) {
-      return getAllTagsWithCounts().take(limit)
+      return getAllTagsWithCounts(includeUnused = true).take(limit)
     }
     val colonIdx = trimmed.indexOf(':')
     return if (colonIdx > 0) {
       val ns = TagNamespace.fromKeyOrShorthand(trimmed.substring(0, colonIdx))
-      val namePrefix = normalizeTagName(trimmed.substring(colonIdx + 1))
+      val namePart = normalizeTagName(trimmed.substring(colonIdx + 1))
       if (ns != null) {
-        getAllTagsWithCounts(namespace = ns, filterPrefix = namePrefix).take(limit)
+        getAllTagsWithCounts(namespace = ns, filterQuery = namePart, includeUnused = true).take(limit)
       } else {
-        getAllTagsWithCounts(filterPrefix = trimmed).take(limit)
+        getAllTagsWithCounts(filterQuery = trimmed, includeUnused = true).take(limit)
       }
     } else {
-      getAllTagsWithCounts(filterPrefix = trimmed).take(limit)
+      getAllTagsWithCounts(filterQuery = normalizeTagName(trimmed), includeUnused = true).take(limit)
     }
   }
 
   @Synchronized
-  override fun getAllActivePostsForExport(): List<PostDetail> {
-    return posts.values
-      .filter { it.deletedAt == null && it.stateTs != Long.MIN_VALUE }
+  override fun getAllActiveTagsForExport(): List<TagEntity> =
+    tags.values.filter { it.isActive() }.map { it.toEntity() }.sorted()
+
+  @Synchronized
+  override fun getAllActivePostsForExport(): List<PostDetail> =
+    posts.values
+      .filter { it.isActive() }
       .sortedWith(compareByDescending<MutablePost> { it.createdAt }.thenBy { it.sha256 })
       .map { it.toDetail() }
-  }
 
   @Synchronized
   override fun getStats(deviceId: String): VaultStats {
-    val activePosts = posts.values.filter { it.deletedAt == null && it.stateTs != Long.MIN_VALUE }
-    val uniqueTags = HashSet<Tag>()
+    val activePosts = posts.values.filter { it.isActive() }
+    val activeTagsCount = tags.values.count { it.isActive() }
     var totalBytes = 0L
-    for (p in activePosts) {
-      totalBytes += p.fileSize
-      for ((tag, elem) in p.tags) {
-        if (elem.isActive) uniqueTags.add(tag)
-      }
-    }
+    for (p in activePosts) totalBytes += p.fileSize
     return VaultStats(
       postCount = activePosts.size,
-      tagCount = uniqueTags.size,
+      tagCount = activeTagsCount,
       totalMediaBytes = totalBytes,
       opCount = appliedOpIds.size,
       deviceId = deviceId,
     )
   }
 
-  private fun MutablePost.toDetail(): PostDetail =
-    PostDetail(
+  private fun computePostCountsByTagId(): Map<String, Int> {
+    val counts = HashMap<String, Int>()
+    for (p in posts.values) {
+      if (!p.isActive()) continue
+      for ((tagId, link) in p.tagLinks) {
+        if (link.isActive) {
+          counts[tagId] = (counts[tagId] ?: 0) + 1
+        }
+      }
+    }
+    return counts
+  }
+
+  private fun MutablePost.toDetail(): PostDetail {
+    val activeTags = tagLinks
+      .filterValues { it.isActive }
+      .keys
+      .mapNotNull { id -> tags[id]?.takeIf { it.isActive() }?.toEntity() }
+      .sorted()
+    return PostDetail(
       sha256 = sha256,
       mimeType = mimeType,
       extension = extension,
@@ -274,7 +500,8 @@ class InMemoryVaultIndex : VaultIndex {
       note = note,
       createdAt = createdAt,
       updatedAt = updatedAt,
-      tags = tags.filterValues { it.isActive }.keys.sorted(),
+      tags = activeTags,
       sources = sources.filterValues { it.isActive }.keys.sorted(),
     )
+  }
 }
