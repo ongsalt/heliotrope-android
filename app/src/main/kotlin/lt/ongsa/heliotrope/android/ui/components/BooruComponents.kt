@@ -130,8 +130,16 @@ fun SearchFilterChip(
   when (filter) {
     is SearchFilter.ByTag -> BooruTagChip(tag = filter.tag, onRemove = onRemove)
     is SearchFilter.ByTerm -> {
-      val accent = filter.namespace?.let(::tagAccentColor) ?: MaterialTheme.colorScheme.secondary
-      val container = filter.namespace?.let(::tagContainerColor) ?: MaterialTheme.colorScheme.surfaceVariant
+      val accent = if (filter.namespace != null) {
+        tagAccentColor(filter.namespace)
+      } else {
+        MaterialTheme.colorScheme.secondary
+      }
+      val container = if (filter.namespace != null) {
+        tagContainerColor(filter.namespace)
+      } else {
+        MaterialTheme.colorScheme.surfaceVariant
+      }
       Surface(
         shape = RoundedCornerShape(6.dp),
         color = container,

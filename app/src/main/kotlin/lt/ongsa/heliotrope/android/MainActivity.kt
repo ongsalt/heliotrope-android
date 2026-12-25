@@ -3,7 +3,6 @@ package lt.ongsa.heliotrope.android
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
-import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.fillMaxSize
@@ -25,10 +24,7 @@ class MainActivity : ComponentActivity() {
 
     parseIncomingShareIntent(intent)?.let { incomingShareFlow.value = it }
 
-    enableEdgeToEdge(
-      statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
-      navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
-    )
+    enableEdgeToEdge()
 
     val app = application as HeliotropeApp
     setContent {

@@ -1,31 +1,62 @@
 package lt.ongsa.heliotrope.android.ui.theme
 
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
-
-private val ColorContainerPrimary = androidx.compose.ui.graphics.Color(0xFF2D2346)
+import androidx.compose.ui.platform.LocalContext
 
 private val HeliotropeDarkColorScheme = darkColorScheme(
-  primary = HeliotropePrimary,
-  onPrimary = HeliotropeOnPrimary,
-  primaryContainer = ColorContainerPrimary,
-  onPrimaryContainer = InkPrimary,
-  secondary = HeliotropeSecondary,
+  primary = HeliotropePrimaryDark,
+  onPrimary = HeliotropeOnPrimaryDark,
+  primaryContainer = HeliotropePrimaryContainerDark,
+  onPrimaryContainer = InkPrimaryDark,
+  secondary = HeliotropeSecondaryDark,
   background = ObsidianBg,
-  onBackground = InkPrimary,
+  onBackground = InkPrimaryDark,
   surface = SlateSurface,
-  onSurface = InkPrimary,
+  onSurface = InkPrimaryDark,
   surfaceVariant = SlateSurfaceVariant,
-  onSurfaceVariant = InkSecondary,
+  onSurfaceVariant = InkSecondaryDark,
   outline = SlateOutline,
-  error = DangerRed,
+  error = DangerRedDark,
+)
+
+private val HeliotropeLightColorScheme = lightColorScheme(
+  primary = HeliotropePrimaryLight,
+  onPrimary = HeliotropeOnPrimaryLight,
+  primaryContainer = HeliotropePrimaryContainerLight,
+  onPrimaryContainer = InkPrimaryLight,
+  secondary = HeliotropeSecondaryLight,
+  background = CloudBg,
+  onBackground = InkPrimaryLight,
+  surface = PaperSurface,
+  onSurface = InkPrimaryLight,
+  surfaceVariant = PaperSurfaceVariant,
+  onSurfaceVariant = InkSecondaryLight,
+  outline = LightOutline,
+  error = DangerRedLight,
 )
 
 @Composable
-fun HeliotropeTheme(content: @Composable () -> Unit) {
+fun HeliotropeTheme(
+  darkTheme: Boolean = isSystemInDarkTheme(),
+  dynamicColor: Boolean = true,
+  content: @Composable () -> Unit,
+) {
+  val context = LocalContext.current
+  val colorScheme = when {
+    dynamicColor && darkTheme -> dynamicDarkColorScheme(context)
+    dynamicColor && !darkTheme -> dynamicLightColorScheme(context)
+    darkTheme -> HeliotropeDarkColorScheme
+    else -> HeliotropeLightColorScheme
+  }
+
   MaterialTheme(
-    colorScheme = HeliotropeDarkColorScheme,
+    colorScheme = colorScheme,
     typography = Typography,
     content = content,
   )
