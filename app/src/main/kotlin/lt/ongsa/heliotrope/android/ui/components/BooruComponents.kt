@@ -11,11 +11,14 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -45,16 +48,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import java.time.Instant
 import java.time.ZoneId
@@ -203,6 +211,7 @@ fun TagSuggestionsDropdown(
   suggestions: List<TagWithCount>,
   onSelect: (TagEntity) -> Unit,
   modifier: Modifier = Modifier,
+  maxHeight: Dp = 220.dp,
 ) {
   Surface(
     modifier = modifier.fillMaxWidth(),
@@ -215,7 +224,7 @@ fun TagSuggestionsDropdown(
     Column(
       modifier = Modifier
         .fillMaxWidth()
-        .heightIn(max = 240.dp)
+        .heightIn(max = maxHeight)
         .verticalScroll(rememberScrollState()),
     ) {
       Text(
@@ -297,7 +306,14 @@ fun TagEditorSection(
   modifier: Modifier = Modifier,
 ) {
   val density = LocalDensity.current
+  val imeBottomPx = WindowInsets.ime.getBottom(density)
+  val statusBarTopPx = WindowInsets.statusBars.getTop(density)
+  val gapPx = with(density) { 4.dp.roundToPx() }
+
   var fieldSize by remember { mutableStateOf(IntSize.Zero) }
+  var fieldTopInWindow by remember { mutableStateOf(0) }
+  var fieldBottomInWindow by remember { mutableStateOf(0) }
+  var windowHeightPx by remember { mutableStateOf(0) }
 
   Column(modifier = modifier.fillMaxWidth()) {
     Text(
@@ -351,7 +367,17 @@ fun TagEditorSection(
         onValueChange = onInputChange,
         modifier = Modifier
           .fillMaxWidth()
-          .onGloballyPositioned { coords -> fieldSize = coords.size },
+          .onGloballyPositioned { coords ->
+            fieldSize = coords.size
+            val bounds = coords.boundsInWindow()
+            fieldTopInWindow = bounds.top.toInt()
+            fieldBottomInWindow = bounds.bottom.toInt()
+            windowHeightPx = coords.parentLayoutCoordinates?.let {
+              var root = it
+              while (root.parentLayoutCoordinates != null) root = root.parentLayoutCoordinates!!
+              root.size.height
+            } ?: windowHeightPx
+          },
         singleLine = true,
         placeholder = {
           Text(
@@ -371,14 +397,28 @@ fun TagEditorSection(
       )
 
       if (suggestions.isNotEmpty() && inputText.isNotBlank() && fieldSize.width > 0) {
+        val usableBottomPx = (windowHeightPx - imeBottomPx).coerceAtLeast(statusBarTopPx)
+        val spaceBelowPx = (usableBottomPx - fieldBottomInWindow - gapPx).coerceAtLeast(0)
+        val spaceAbovePx = (fieldTopInWindow - statusBarTopPx - gapPx).coerceAtLeast(0)
+        val availablePx = maxOf(spaceBelowPx, spaceAbovePx)
+        val maxDropdownHeight = with(density) { availablePx.toDp() }.coerceIn(96.dp, 210.dp)
+
+        val positionProvider = remember(gapPx, statusBarTopPx, imeBottomPx) {
+          AboveOrBelowFieldPositionProvider(
+            gapPx = gapPx,
+            statusBarTopPx = statusBarTopPx,
+            imeBottomPx = imeBottomPx,
+          )
+        }
+
         Popup(
-          alignment = Alignment.TopStart,
-          offset = IntOffset(0, fieldSize.height + with(density) { 4.dp.roundToPx() }),
-          properties = PopupProperties(focusable = false),
+          popupPositionProvider = positionProvider,
+          properties = PopupProperties(focusable = false, clippingEnabled = true),
         ) {
           TagSuggestionsDropdown(
             suggestions = suggestions.take(10),
             onSelect = onSelectSuggestion,
+            maxHeight = maxDropdownHeight,
             modifier = Modifier.width(with(density) { fieldSize.width.toDp() }),
           )
         }
@@ -505,5 +545,30 @@ fun SourcesEditorSection(
         }
       }
     }
+  }
+}
+
+private class AboveOrBelowFieldPositionProvider(
+  private val gapPx: Int,
+  private val statusBarTopPx: Int,
+  private val imeBottomPx: Int,
+) : PopupPositionProvider {
+  override fun calculatePosition(
+    anchorBounds: IntRect,
+    windowSize: IntSize,
+    layoutDirection: LayoutDirection,
+    popupContentSize: IntSize,
+  ): IntOffset {
+    val usableBottom = (windowSize.height - imeBottomPx).coerceAtLeast(statusBarTopPx)
+    val spaceBelow = (usableBottom - anchorBounds.bottom - gapPx).coerceAtLeast(0)
+    val spaceAbove = (anchorBounds.top - statusBarTopPx - gapPx).coerceAtLeast(0)
+
+    val y = when {
+      spaceBelow >= popupContentSize.height -> anchorBounds.bottom + gapPx
+      spaceAbove >= spaceBelow -> (anchorBounds.top - popupContentSize.height - gapPx).coerceAtLeast(statusBarTopPx)
+      else -> (usableBottom - popupContentSize.height).coerceAtLeast(statusBarTopPx)
+    }
+    val x = anchorBounds.left.coerceIn(0, (windowSize.width - popupContentSize.width).coerceAtLeast(0))
+    return IntOffset(x, y)
   }
 }

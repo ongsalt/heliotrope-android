@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -224,11 +225,13 @@ fun GalleryScreen(
         keyboardActions = KeyboardActions(onSearch = { commitSearchInput() }),
       )
 
-      // Overlay Box: autocomplete floats over active chips & gallery grid with ZERO layout shift.
+      // Overlay Box: autocomplete floats over active chips & gallery grid with ZERO layout shift,
+      // and imePadding ensures the dropdown stays strictly above the soft keyboard.
       Box(
         modifier = Modifier
           .weight(1f)
-          .fillMaxWidth(),
+          .fillMaxWidth()
+          .imePadding(),
       ) {
         Column(modifier = Modifier.fillMaxSize()) {
           // Active selected filter pills
@@ -354,7 +357,7 @@ fun GalleryScreen(
             },
             modifier = Modifier
               .align(Alignment.TopCenter)
-              .padding(horizontal = 12.dp)
+              .padding(horizontal = 12.dp, vertical = 4.dp)
               .zIndex(10f),
           )
         }
