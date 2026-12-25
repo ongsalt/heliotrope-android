@@ -4,10 +4,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -27,13 +24,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -56,14 +51,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil3.compose.AsyncImage
 import java.io.File
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -84,8 +73,6 @@ import lt.ongsa.heliotrope.android.domain.util.parseTagInputs
 import lt.ongsa.heliotrope.android.domain.util.suggestArtistTagFromUrl
 import lt.ongsa.heliotrope.android.ui.components.SourcesEditorSection
 import lt.ongsa.heliotrope.android.ui.components.TagEditorSection
-import lt.ongsa.heliotrope.android.ui.components.formatByteSize
-import lt.ongsa.heliotrope.android.ui.theme.TagMetaColor
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -558,96 +545,6 @@ fun ImportScreen(
       }
 
       Spacer(Modifier.height(16.dp))
-    }
-  }
-}
-
-@Composable
-private fun StagedImageCard(
-  image: StagedImage,
-  onToggleSelect: () -> Unit,
-  onRemove: () -> Unit,
-) {
-  Surface(
-    shape = RoundedCornerShape(10.dp),
-    color = MaterialTheme.colorScheme.surfaceVariant,
-    border = BorderStroke(
-      width = if (image.selected) 2.dp else 1.dp,
-      color = if (image.selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
-    ),
-    modifier = Modifier
-      .width(156.dp)
-      .clickable(onClick = onToggleSelect),
-  ) {
-    Column {
-      Box(
-        modifier = Modifier
-          .fillMaxWidth()
-          .height(156.dp)
-          .background(Color.Black),
-      ) {
-        AsyncImage(
-          model = image.localFile,
-          contentDescription = image.originalFilename,
-          contentScale = ContentScale.Crop,
-          modifier = Modifier.fillMaxSize(),
-        )
-        Checkbox(
-          checked = image.selected,
-          onCheckedChange = { onToggleSelect() },
-          modifier = Modifier.align(Alignment.TopStart),
-        )
-        IconButton(
-          onClick = onRemove,
-          modifier = Modifier
-            .align(Alignment.TopEnd)
-            .padding(2.dp)
-            .size(28.dp)
-            .clip(RoundedCornerShape(999.dp))
-            .background(Color.Black.copy(alpha = 0.6f)),
-        ) {
-          Icon(
-            Icons.Default.Close,
-            contentDescription = "Remove",
-            tint = Color.White,
-            modifier = Modifier.size(16.dp),
-          )
-        }
-        if (image.alreadyInVault) {
-          Surface(
-            color = TagMetaColor.copy(alpha = 0.92f),
-            shape = RoundedCornerShape(4.dp),
-            modifier = Modifier
-              .align(Alignment.BottomStart)
-              .padding(6.dp),
-          ) {
-            Text(
-              text = "IN VAULT (MERGE)",
-              style = MaterialTheme.typography.labelSmall,
-              color = Color.Black,
-              modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-            )
-          }
-        }
-      }
-
-      Column(modifier = Modifier.padding(8.dp)) {
-        Text(
-          text = "${image.width}×${image.height} · ${image.ext.uppercase()}",
-          style = MaterialTheme.typography.labelSmall,
-          fontFamily = FontFamily.Monospace,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-          text = "${formatByteSize(image.fileSize)} · ${image.sha256.take(8)}",
-          style = MaterialTheme.typography.labelSmall,
-          fontFamily = FontFamily.Monospace,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
-      }
     }
   }
 }
