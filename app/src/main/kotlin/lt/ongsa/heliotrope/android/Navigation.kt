@@ -288,11 +288,12 @@ private fun GalleryLayerHost(
 
   val revision by app.vaultRepository.revision.collectAsState()
   var activeFilters by remember { mutableStateOf(initialFilters) }
+  var hasGallerySelection by remember { mutableStateOf(false) }
 
   val topInteractiveVisitId = detailVisits.lastOrNull { it.controller.isInteractive }?.id
 
-  fun syncHasInteractiveDetail() {
-    onSyncInteractiveDetail(detailVisits.any { it.controller.isInteractive })
+  fun syncHasInteractiveChild() {
+    onSyncInteractiveDetail(hasGallerySelection || detailVisits.any { it.controller.isInteractive })
   }
 
   // Keep active tag filter chips fresh whenever a tag is renamed, re-namespaced, or deleted.
@@ -311,7 +312,7 @@ private fun GalleryLayerHost(
     visit.controller.cancelAll()
     detailVisits.removeAll { it.id == visit.id }
     cellRegistry.activeVisits.remove(visit.controller)
-    syncHasInteractiveDetail()
+    syncHasInteractiveChild()
   }
 
   CompositionLocalProvider(LocalGalleryCellRegistry provides cellRegistry) {
@@ -327,6 +328,11 @@ private fun GalleryLayerHost(
         activeFilters = activeFilters,
         onActiveFiltersChange = { activeFilters = it },
         gridState = gridState,
+        isTopLayer = isTopLayer && topInteractiveVisitId == null,
+        onSelectionModeChanged = { inSelectMode ->
+          hasGallerySelection = inSelectMode
+          syncHasInteractiveChild()
+        },
         onOpenPost = { queryPosts, initialIndex ->
           val post = queryPosts.getOrNull(initialIndex) ?: return@GalleryScreen
           val mediaFile = app.vaultRepository.mediaFileFor(post.sha256, post.extension)
@@ -361,7 +367,7 @@ private fun GalleryLayerHost(
             initialContainerRect = startContainerRect,
             initialCorners = startCorners,
             initialHeroVelocity = startVelocity,
-            onStartClosing = { syncHasInteractiveDetail() },
+            onStartClosing = { syncHasInteractiveChild() },
           )
           cellRegistry.activeVisits.add(controller)
           detailVisits.add(
@@ -372,7 +378,7 @@ private fun GalleryLayerHost(
               controller = controller,
             ),
           )
-          syncHasInteractiveDetail()
+          syncHasInteractiveChild()
         },
         onOpenImport = onOpenImport,
         onOpenTags = onOpenTags,

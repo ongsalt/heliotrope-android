@@ -1,5 +1,11 @@
 package lt.ongsa.heliotrope.android.ui.gallery
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -22,10 +29,15 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Label
+import androidx.compose.material.icons.automirrored.filled.LabelOff
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Deselect
 import androidx.compose.material.icons.filled.FolderZip
+import androidx.compose.material.icons.filled.NewLabel
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -36,8 +48,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -67,6 +82,12 @@ import lt.ongsa.heliotrope.android.domain.util.parseTagInputs
 import lt.ongsa.heliotrope.android.ui.components.SearchFilterChip
 import lt.ongsa.heliotrope.android.ui.components.TagSuggestionsDropdown
 
+private enum class BatchDialogType {
+  AddTags,
+  RemoveTags,
+  Delete,
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun GalleryScreen(
@@ -78,26 +99,58 @@ fun GalleryScreen(
   onOpenTags: () -> Unit,
   onOpenVaultSettings: () -> Unit,
   gridState: LazyGridState = rememberLazyGridState(),
+  isTopLayer: Boolean = true,
+  onSelectionModeChanged: (Boolean) -> Unit = {},
   onBack: (() -> Unit)? = null,
 ) {
   val scope = rememberCoroutineScope()
   val focusManager = LocalFocusManager.current
   val keyboardController = LocalSoftwareKeyboardController.current
+  val snackbarHostState = remember { SnackbarHostState() }
   val revision by repository.revision.collectAsState()
 
   fun dismissKeyboard() {
     focusManager.clearFocus(force = true)
     keyboardController?.hide()
   }
+
   var sortOrder by remember { mutableStateOf(SortOrder.NEWEST) }
   var searchInput by remember { mutableStateOf("") }
   var posts by remember { mutableStateOf<List<PostSummary>>(emptyList()) }
   var suggestions by remember { mutableStateOf<List<TagWithCount>>(emptyList()) }
   var isLoaded by remember { mutableStateOf(false) }
 
+  var selectedShas by remember { mutableStateOf<Set<String>>(emptySet()) }
+  var activeBatchDialog by remember { mutableStateOf<BatchDialogType?>(null) }
+
+  val isSelectionMode = selectedShas.isNotEmpty()
+
+  fun updateSelection(next: Set<String>) {
+    selectedShas = next
+    onSelectionModeChanged(next.isNotEmpty())
+  }
+
+  fun clearSelection() {
+    activeBatchDialog = null
+    updateSelection(emptySet())
+  }
+
+  BackHandler(enabled = isTopLayer && isSelectionMode) {
+    clearSelection()
+  }
+
   LaunchedEffect(revision, activeFilters, sortOrder) {
     posts = repository.searchPosts(SearchQuery(filters = activeFilters, sortOrder = sortOrder))
     isLoaded = true
+  }
+
+  LaunchedEffect(revision) {
+    if (selectedShas.isNotEmpty()) {
+      val stillActive = selectedShas.filterTo(LinkedHashSet()) { repository.hasActivePost(it) }
+      if (stillActive.size != selectedShas.size) {
+        updateSelection(stillActive)
+      }
+    }
   }
 
   LaunchedEffect(revision, searchInput, activeFilters) {
@@ -121,191 +174,364 @@ fun GalleryScreen(
     }
   }
 
-  Scaffold(
-    topBar = {
-      TopAppBar(
-        colors = TopAppBarDefaults.topAppBarColors(
-          containerColor = MaterialTheme.colorScheme.background,
-        ),
-        navigationIcon = {
-          if (onBack != null) {
-            IconButton(onClick = onBack) {
-              Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+  when (activeBatchDialog) {
+    BatchDialogType.AddTags -> {
+      val targetShas = selectedShas
+      BatchAddTagsDialog(
+        selectedCount = targetShas.size,
+        repository = repository,
+        onDismiss = { activeBatchDialog = null },
+        onConfirm = { tagsToAdd ->
+          activeBatchDialog = null
+          scope.launch {
+            val added = repository.batchAddTags(targetShas, tagsToAdd)
+            val count = targetShas.size
+            clearSelection()
+            val msg = if (added > 0) {
+              "Added ${tagsToAdd.size} ${if (tagsToAdd.size == 1) "tag" else "tags"} across $count ${if (count == 1) "post" else "posts"}"
+            } else {
+              "Selected posts already had those tags"
             }
-          }
-        },
-        title = {
-          Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-              text = if (onBack != null) "Search" else "Heliotrope",
-              style = MaterialTheme.typography.titleLarge,
-            )
-            if (isLoaded) {
-              Spacer(Modifier.width(8.dp))
-              Surface(
-                shape = RoundedCornerShape(999.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant,
-              ) {
-                Text(
-                  text = posts.size.toString(),
-                  style = MaterialTheme.typography.labelSmall,
-                  fontFamily = FontFamily.Monospace,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
-                  modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                )
-              }
-            }
-          }
-        },
-        actions = {
-          IconButton(
-            onClick = {
-              sortOrder = if (sortOrder == SortOrder.NEWEST) SortOrder.OLDEST else SortOrder.NEWEST
-            },
-          ) {
-            Icon(
-              imageVector = Icons.Default.SwapVert,
-              contentDescription = if (sortOrder == SortOrder.NEWEST) "Newest first" else "Oldest first",
-              tint = if (sortOrder == SortOrder.OLDEST) {
-                MaterialTheme.colorScheme.primary
-              } else {
-                MaterialTheme.colorScheme.onSurfaceVariant
-              },
-            )
-          }
-          IconButton(
-            onClick = {
-              dismissKeyboard()
-              onOpenTags()
-            },
-          ) {
-            Icon(Icons.AutoMirrored.Filled.Label, contentDescription = "Browse and manage tags")
-          }
-          IconButton(
-            onClick = {
-              dismissKeyboard()
-              onOpenVaultSettings()
-            },
-          ) {
-            Icon(Icons.Default.FolderZip, contentDescription = "Vault export and import")
+            snackbarHostState.showSnackbar(msg)
           }
         },
       )
+    }
+
+    BatchDialogType.RemoveTags -> {
+      val targetShas = selectedShas
+      BatchRemoveTagsDialog(
+        selectedShas = targetShas,
+        repository = repository,
+        onDismiss = { activeBatchDialog = null },
+        onConfirm = { tagIdsToRemove ->
+          activeBatchDialog = null
+          scope.launch {
+            val removed = repository.batchRemoveTags(targetShas, tagIdsToRemove)
+            val count = targetShas.size
+            clearSelection()
+            val msg = if (removed > 0) {
+              "Removed ${tagIdsToRemove.size} ${if (tagIdsToRemove.size == 1) "tag" else "tags"} across $count ${if (count == 1) "post" else "posts"}"
+            } else {
+              "No matching tags were removed"
+            }
+            snackbarHostState.showSnackbar(msg)
+          }
+        },
+      )
+    }
+
+    BatchDialogType.Delete -> {
+      val targetShas = selectedShas
+      BatchDeleteConfirmDialog(
+        selectedCount = targetShas.size,
+        onDismiss = { activeBatchDialog = null },
+        onConfirm = {
+          activeBatchDialog = null
+          scope.launch {
+            val deleted = repository.batchDeletePosts(targetShas)
+            clearSelection()
+            if (deleted > 0) {
+              snackbarHostState.showSnackbar("Deleted $deleted ${if (deleted == 1) "post" else "posts"}")
+            }
+          }
+        },
+      )
+    }
+
+    null -> Unit
+  }
+
+  Scaffold(
+    snackbarHost = {
+      SnackbarHost(
+        hostState = snackbarHostState,
+        modifier = Modifier.navigationBarsPadding(),
+      )
+    },
+    topBar = {
+      if (isSelectionMode) {
+        val allVisibleSelected = posts.isNotEmpty() && posts.all { it.sha256 in selectedShas }
+        TopAppBar(
+          colors = TopAppBarDefaults.topAppBarColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+          ),
+          navigationIcon = {
+            IconButton(onClick = ::clearSelection) {
+              Icon(Icons.Default.Close, contentDescription = "Exit selection")
+            }
+          },
+          title = {
+            Text(
+              text = "${selectedShas.size} selected",
+              style = MaterialTheme.typography.titleMedium,
+            )
+          },
+          actions = {
+            IconButton(
+              onClick = {
+                val visibleShas = posts.mapTo(LinkedHashSet()) { it.sha256 }
+                if (allVisibleSelected) {
+                  updateSelection(selectedShas - visibleShas)
+                } else {
+                  updateSelection(selectedShas + visibleShas)
+                }
+              },
+            ) {
+              Icon(
+                imageVector = if (allVisibleSelected) Icons.Default.Deselect else Icons.Default.SelectAll,
+                contentDescription = if (allVisibleSelected) "Deselect visible" else "Select all visible",
+              )
+            }
+          },
+        )
+      } else {
+        TopAppBar(
+          colors = TopAppBarDefaults.topAppBarColors(
+            containerColor = MaterialTheme.colorScheme.background,
+          ),
+          navigationIcon = {
+            if (onBack != null) {
+              IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+              }
+            }
+          },
+          title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+              Text(
+                text = if (onBack != null) "Search" else "Heliotrope",
+                style = MaterialTheme.typography.titleLarge,
+              )
+              if (isLoaded) {
+                Spacer(Modifier.width(8.dp))
+                Surface(
+                  shape = RoundedCornerShape(999.dp),
+                  color = MaterialTheme.colorScheme.surfaceVariant,
+                ) {
+                  Text(
+                    text = posts.size.toString(),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                  )
+                }
+              }
+            }
+          },
+          actions = {
+            IconButton(
+              onClick = {
+                sortOrder = if (sortOrder == SortOrder.NEWEST) SortOrder.OLDEST else SortOrder.NEWEST
+              },
+            ) {
+              Icon(
+                imageVector = Icons.Default.SwapVert,
+                contentDescription = if (sortOrder == SortOrder.NEWEST) "Newest first" else "Oldest first",
+                tint = if (sortOrder == SortOrder.OLDEST) {
+                  MaterialTheme.colorScheme.primary
+                } else {
+                  MaterialTheme.colorScheme.onSurfaceVariant
+                },
+              )
+            }
+            IconButton(
+              onClick = {
+                dismissKeyboard()
+                onOpenTags()
+              },
+            ) {
+              Icon(Icons.AutoMirrored.Filled.Label, contentDescription = "Browse and manage tags")
+            }
+            IconButton(
+              onClick = {
+                dismissKeyboard()
+                onOpenVaultSettings()
+              },
+            ) {
+              Icon(Icons.Default.FolderZip, contentDescription = "Vault export and import")
+            }
+          },
+        )
+      }
     },
     floatingActionButton = {
-      FloatingActionButton(
-        onClick = {
-          dismissKeyboard()
-          onOpenImport()
-        },
-        containerColor = MaterialTheme.colorScheme.primary,
-        contentColor = MaterialTheme.colorScheme.onPrimary,
-      ) {
-        Icon(Icons.Default.Add, contentDescription = "Import images")
+      if (!isSelectionMode) {
+        FloatingActionButton(
+          onClick = {
+            dismissKeyboard()
+            onOpenImport()
+          },
+          containerColor = MaterialTheme.colorScheme.primary,
+          contentColor = MaterialTheme.colorScheme.onPrimary,
+        ) {
+          Icon(Icons.Default.Add, contentDescription = "Import images")
+        }
       }
     },
   ) { innerPadding ->
-    Column(
+    Box(
       modifier = Modifier
         .fillMaxSize()
         .padding(top = innerPadding.calculateTopPadding()),
     ) {
-      OutlinedTextField(
-        value = searchInput,
-        onValueChange = { next ->
-          if (next.endsWith(" ") && next.isNotBlank() && !next.trimEnd().endsWith(":")) {
-            commitSearchInput(next)
-          } else {
-            searchInput = next
-          }
-        },
-        modifier = Modifier
-          .fillMaxWidth()
-          .padding(horizontal = 12.dp, vertical = 4.dp),
-        singleLine = true,
-        placeholder = {
-          Text(
-            text = "Search tags",
-            style = MaterialTheme.typography.bodyMedium,
-          )
-        },
-        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-        trailingIcon = {
-          if (searchInput.isNotEmpty() || activeFilters.isNotEmpty()) {
-            IconButton(
-              onClick = {
-                searchInput = ""
-                suggestions = emptyList()
-                onActiveFiltersChange(emptyList())
-              },
-            ) {
-              Icon(Icons.Default.Close, contentDescription = "Clear search")
+      Column(modifier = Modifier.fillMaxSize()) {
+        OutlinedTextField(
+          value = searchInput,
+          onValueChange = { next ->
+            if (next.endsWith(" ") && next.isNotBlank() && !next.trimEnd().endsWith(":")) {
+              commitSearchInput(next)
+            } else {
+              searchInput = next
             }
-          }
-        },
-        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-        keyboardActions = KeyboardActions(onSearch = { commitSearchInput() }),
-      )
-
-      Box(
-        modifier = Modifier
-          .weight(1f)
-          .fillMaxWidth()
-          .imePadding(),
-      ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-          if (activeFilters.isNotEmpty()) {
-            FlowRow(
-              modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-              horizontalArrangement = Arrangement.spacedBy(6.dp),
-              verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-              activeFilters.forEach { filter ->
-                SearchFilterChip(
-                  filter = filter,
-                  onRemove = { onActiveFiltersChange(activeFilters - filter) },
-                )
+          },
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+          singleLine = true,
+          placeholder = {
+            Text(
+              text = "Search tags",
+              style = MaterialTheme.typography.bodyMedium,
+            )
+          },
+          leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+          trailingIcon = {
+            if (searchInput.isNotEmpty() || activeFilters.isNotEmpty()) {
+              IconButton(
+                onClick = {
+                  searchInput = ""
+                  suggestions = emptyList()
+                  onActiveFiltersChange(emptyList())
+                },
+              ) {
+                Icon(Icons.Default.Close, contentDescription = "Clear search")
               }
             }
+          },
+          keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+          keyboardActions = KeyboardActions(onSearch = { commitSearchInput() }),
+        )
+
+        Box(
+          modifier = Modifier
+            .weight(1f)
+            .fillMaxWidth()
+            .imePadding(),
+        ) {
+          Column(modifier = Modifier.fillMaxSize()) {
+            if (activeFilters.isNotEmpty()) {
+              FlowRow(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .padding(horizontal = 12.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+              ) {
+                activeFilters.forEach { filter ->
+                  SearchFilterChip(
+                    filter = filter,
+                    onRemove = { onActiveFiltersChange(activeFilters - filter) },
+                  )
+                }
+              }
+            }
+
+            Spacer(Modifier.height(4.dp))
+
+            if (isLoaded && posts.isEmpty()) {
+              GalleryEmptyState(
+                hasFilters = activeFilters.isNotEmpty(),
+                onOpenImport = onOpenImport,
+                onClearFilters = { onActiveFiltersChange(emptyList()) },
+              )
+            } else {
+              GalleryGrid(
+                posts = posts,
+                repository = repository,
+                gridState = gridState,
+                selectionMode = isSelectionMode,
+                selectedShas = selectedShas,
+                onOpenPost = { index, _ ->
+                  dismissKeyboard()
+                  onOpenPost(posts, index)
+                },
+                onLongPressPost = { post ->
+                  dismissKeyboard()
+                  updateSelection(selectedShas + post.sha256)
+                },
+                onToggleSelection = { post ->
+                  val next = if (post.sha256 in selectedShas) {
+                    selectedShas - post.sha256
+                  } else {
+                    selectedShas + post.sha256
+                  }
+                  updateSelection(next)
+                },
+                bottomContentPadding = innerPadding.calculateBottomPadding() + 88.dp,
+              )
+            }
           }
 
-          Spacer(Modifier.height(4.dp))
-
-          if (isLoaded && posts.isEmpty()) {
-            GalleryEmptyState(
-              hasFilters = activeFilters.isNotEmpty(),
-              onOpenImport = onOpenImport,
-              onClearFilters = { onActiveFiltersChange(emptyList()) },
-            )
-          } else {
-            GalleryGrid(
-              posts = posts,
-              repository = repository,
-              gridState = gridState,
-              onOpenPost = { index, _ ->
-                dismissKeyboard()
-                onOpenPost(posts, index)
+          if (searchInput.isNotBlank() && suggestions.isNotEmpty()) {
+            TagSuggestionsDropdown(
+              suggestions = suggestions,
+              onSelect = { chosen ->
+                searchInput = ""
+                suggestions = emptyList()
+                onActiveFiltersChange((activeFilters + SearchFilter.ByTag(chosen)).distinct())
               },
-              bottomContentPadding = innerPadding.calculateBottomPadding() + 88.dp,
+              modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(horizontal = 12.dp, vertical = 4.dp)
+                .zIndex(10f),
             )
           }
         }
+      }
 
-        if (searchInput.isNotBlank() && suggestions.isNotEmpty()) {
-          TagSuggestionsDropdown(
-            suggestions = suggestions,
-            onSelect = { chosen ->
-              searchInput = ""
-              suggestions = emptyList()
-              onActiveFiltersChange((activeFilters + SearchFilter.ByTag(chosen)).distinct())
-            },
-            modifier = Modifier
-              .align(Alignment.TopCenter)
-              .padding(horizontal = 12.dp, vertical = 4.dp)
-              .zIndex(10f),
-          )
+      AnimatedVisibility(
+        visible = isSelectionMode,
+        enter = slideInVertically { it } + fadeIn(),
+        exit = slideOutVertically { it } + fadeOut(),
+        modifier = Modifier
+          .align(Alignment.BottomCenter)
+          .navigationBarsPadding()
+          .padding(horizontal = 16.dp, vertical = 14.dp),
+      ) {
+        Surface(
+          shape = RoundedCornerShape(999.dp),
+          color = MaterialTheme.colorScheme.surfaceContainerHighest,
+          tonalElevation = 6.dp,
+          shadowElevation = 8.dp,
+        ) {
+          Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+          ) {
+            TextButton(onClick = { activeBatchDialog = BatchDialogType.AddTags }) {
+              Icon(Icons.Default.NewLabel, contentDescription = null, modifier = Modifier.size(18.dp))
+              Spacer(Modifier.width(6.dp))
+              Text("Add tag")
+            }
+            TextButton(onClick = { activeBatchDialog = BatchDialogType.RemoveTags }) {
+              Icon(Icons.AutoMirrored.Filled.LabelOff, contentDescription = null, modifier = Modifier.size(18.dp))
+              Spacer(Modifier.width(6.dp))
+              Text("Remove tag")
+            }
+            TextButton(onClick = { activeBatchDialog = BatchDialogType.Delete }) {
+              Icon(
+                Icons.Default.Delete,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.error,
+                modifier = Modifier.size(18.dp),
+              )
+              Spacer(Modifier.width(6.dp))
+              Text("Delete", color = MaterialTheme.colorScheme.error)
+            }
+          }
         }
       }
     }

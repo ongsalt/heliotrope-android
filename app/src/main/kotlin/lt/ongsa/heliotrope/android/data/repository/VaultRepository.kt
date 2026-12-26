@@ -593,21 +593,154 @@ class VaultRepository(
   suspend fun deletePost(
     sha256: String,
     nowMillis: Long = System.currentTimeMillis(),
-  ) = withContext(Dispatchers.IO) {
+  ) {
+    batchDeletePosts(listOf(sha256), nowMillis)
+  }
+
+  /**
+   * Returns all tags attached to at least one post in [postShas], with each `postCount` reflecting
+   * how many of the selected posts carry that tag.
+   */
+  suspend fun getTagsForPosts(postShas: Collection<String>): List<TagWithCount> =
+    withContext(Dispatchers.IO) {
+      ensureReady()
+      val uniqueShas = postShas.distinct()
+      if (uniqueShas.isEmpty()) return@withContext emptyList()
+      val tagById = LinkedHashMap<String, TagEntity>()
+      val countById = HashMap<String, Int>()
+      for (sha in uniqueShas) {
+        val detail = index.getPostDetail(sha) ?: continue
+        for (tag in detail.tags) {
+          tagById.putIfAbsent(tag.id, tag)
+          countById[tag.id] = (countById[tag.id] ?: 0) + 1
+        }
+      }
+      tagById.values
+        .map { tag -> TagWithCount(tag = tag, postCount = countById[tag.id] ?: 0) }
+        .sortedWith(compareByDescending<TagWithCount> { it.postCount }.thenBy { it.tag })
+    }
+
+  /**
+   * Atomically adds [tags] to every active post in [postShas] (skipping links already present)
+   * in a single op-log append, index transaction, and revision bump. Returns links added.
+   */
+  suspend fun batchAddTags(
+    postShas: Collection<String>,
+    tags: Collection<TagEntity>,
+    nowMillis: Long = System.currentTimeMillis(),
+  ): Int = withContext(Dispatchers.IO) {
     ensureReady()
-    val existing = index.getPostDetail(sha256) ?: return@withContext
-    val op = VaultOp(
-      opId = nextUlid(nowMillis),
-      ts = nowMillis,
-      deviceId = opLogStore.deviceId(),
-      type = VaultOpType.POST_DELETE,
-      postSha256 = sha256,
-    )
-    opLogStore.appendLocalOps(listOf(op))
-    index.applyOps(listOf(op))
-    blobStore.deleteBlob(sha256, existing.extension)
-    thumbnailStore?.delete(sha256)
+    val uniqueShas = postShas.distinct()
+    val uniqueTags = tags.distinctBy { it.id }
+    if (uniqueShas.isEmpty() || uniqueTags.isEmpty()) return@withContext 0
+
+    val deviceId = opLogStore.deviceId()
+    val ops = ArrayList<VaultOp>()
+    for (sha in uniqueShas) {
+      val current = index.getPostDetail(sha) ?: continue
+      val existingTagIds = current.tags.mapTo(HashSet()) { it.id }
+      for (tag in uniqueTags) {
+        if (tag.id !in existingTagIds) {
+          ops.add(
+            VaultOp(
+              opId = nextUlid(nowMillis),
+              ts = nowMillis,
+              deviceId = deviceId,
+              type = VaultOpType.POST_TAG_ADD,
+              postSha256 = sha,
+              tagId = tag.id,
+              tagNamespace = tag.namespace.key,
+              tagName = tag.name,
+            ),
+          )
+        }
+      }
+    }
+
+    if (ops.isNotEmpty()) {
+      opLogStore.appendLocalOps(ops)
+      index.applyOps(ops)
+      _revision.value++
+    }
+    ops.size
+  }
+
+  /**
+   * Atomically removes [tagIds] from every active post in [postShas] that currently has them
+   * in a single op-log append, index transaction, and revision bump. Returns links removed.
+   */
+  suspend fun batchRemoveTags(
+    postShas: Collection<String>,
+    tagIds: Collection<String>,
+    nowMillis: Long = System.currentTimeMillis(),
+  ): Int = withContext(Dispatchers.IO) {
+    ensureReady()
+    val uniqueShas = postShas.distinct()
+    val removeIdSet = tagIds.toSet()
+    if (uniqueShas.isEmpty() || removeIdSet.isEmpty()) return@withContext 0
+
+    val deviceId = opLogStore.deviceId()
+    val ops = ArrayList<VaultOp>()
+    for (sha in uniqueShas) {
+      val current = index.getPostDetail(sha) ?: continue
+      for (tag in current.tags) {
+        if (tag.id in removeIdSet) {
+          ops.add(
+            VaultOp(
+              opId = nextUlid(nowMillis),
+              ts = nowMillis,
+              deviceId = deviceId,
+              type = VaultOpType.POST_TAG_REMOVE,
+              postSha256 = sha,
+              tagId = tag.id,
+            ),
+          )
+        }
+      }
+    }
+
+    if (ops.isNotEmpty()) {
+      opLogStore.appendLocalOps(ops)
+      index.applyOps(ops)
+      _revision.value++
+    }
+    ops.size
+  }
+
+  /**
+   * Atomically soft-deletes all active posts in [postShas] (writing tombstones to op-log, applying
+   * once, and removing local media blobs + cached thumbnails). Returns number of posts deleted.
+   */
+  suspend fun batchDeletePosts(
+    postShas: Collection<String>,
+    nowMillis: Long = System.currentTimeMillis(),
+  ): Int = withContext(Dispatchers.IO) {
+    ensureReady()
+    val uniqueShas = postShas.distinct()
+    if (uniqueShas.isEmpty()) return@withContext 0
+
+    val deviceId = opLogStore.deviceId()
+    val existing = uniqueShas.mapNotNull { sha -> index.getPostDetail(sha) }
+    if (existing.isEmpty()) return@withContext 0
+
+    val ops = existing.map { post ->
+      VaultOp(
+        opId = nextUlid(nowMillis),
+        ts = nowMillis,
+        deviceId = deviceId,
+        type = VaultOpType.POST_DELETE,
+        postSha256 = post.sha256,
+      )
+    }
+
+    opLogStore.appendLocalOps(ops)
+    index.applyOps(ops)
+    for (post in existing) {
+      blobStore.deleteBlob(post.sha256, post.extension)
+      thumbnailStore?.delete(post.sha256)
+    }
     _revision.value++
+    existing.size
   }
 
   suspend fun rebuildIndexFromOpLog(): Int = withContext(Dispatchers.IO) {
