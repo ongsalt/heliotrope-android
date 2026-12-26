@@ -222,7 +222,7 @@ fun GalleryScreen(
         singleLine = true,
         placeholder = {
           Text(
-            text = "Search tags or aliases (no prefix needed)",
+            text = "Search tags",
             style = MaterialTheme.typography.bodyMedium,
           )
         },

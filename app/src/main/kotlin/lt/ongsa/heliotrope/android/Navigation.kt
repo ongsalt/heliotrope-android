@@ -192,6 +192,7 @@ fun MainNavigation(
                 repository = app.vaultRepository,
                 safPortability = app.safPortability,
                 sourceExtractors = app.sourceExtractors,
+                thumbnailStore = app.thumbnailStore,
                 onBack = requestPop,
               )
             }

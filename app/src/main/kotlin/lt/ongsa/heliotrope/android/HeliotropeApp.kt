@@ -1,6 +1,10 @@
 package lt.ongsa.heliotrope.android
 
 import android.app.Application
+import android.content.Context
+import coil3.ImageLoader
+import coil3.SingletonImageLoader
+import coil3.memory.MemoryCache
 import java.io.File
 import lt.ongsa.heliotrope.android.data.index.SqliteVaultIndex
 import lt.ongsa.heliotrope.android.data.oplog.OpLogStore
@@ -9,10 +13,16 @@ import lt.ongsa.heliotrope.android.data.remote.defaultSourceExtractorRegistry
 import lt.ongsa.heliotrope.android.data.repository.VaultRepository
 import lt.ongsa.heliotrope.android.data.storage.BlobStore
 import lt.ongsa.heliotrope.android.data.storage.SafPortabilityBridge
+import lt.ongsa.heliotrope.android.data.storage.ThumbnailDiskCache
+import lt.ongsa.heliotrope.android.data.storage.ThumbnailStore
 import lt.ongsa.heliotrope.android.data.storage.VaultPortability
+import lt.ongsa.heliotrope.android.data.storage.VaultThumbnailFetcher
+import lt.ongsa.heliotrope.android.data.storage.VaultThumbnailKeyer
 
-class HeliotropeApp : Application() {
+class HeliotropeApp : Application(), SingletonImageLoader.Factory {
   lateinit var vaultRoot: File
+    private set
+  lateinit var thumbnailStore: ThumbnailStore
     private set
   lateinit var vaultRepository: VaultRepository
     private set
@@ -24,13 +34,27 @@ class HeliotropeApp : Application() {
   override fun onCreate() {
     super.onCreate()
     vaultRoot = File(filesDir, "vault")
+    thumbnailStore = ThumbnailDiskCache(File(cacheDir, "thumbnails"))
     val opLogStore = OpLogStore(vaultRoot)
     val blobStore = BlobStore(opLogStore.mediaDir)
     val sqliteIndex = SqliteVaultIndex(this)
     val portability = VaultPortability(opLogStore, blobStore, sqliteIndex)
 
-    vaultRepository = VaultRepository(opLogStore, blobStore, sqliteIndex)
+    vaultRepository = VaultRepository(opLogStore, blobStore, sqliteIndex, thumbnailStore)
     safPortability = SafPortabilityBridge(this, opLogStore, blobStore, sqliteIndex, portability)
     sourceExtractors = defaultSourceExtractorRegistry()
   }
+
+  override fun newImageLoader(context: Context): ImageLoader =
+    ImageLoader.Builder(context)
+      .memoryCache {
+        MemoryCache.Builder()
+          .maxSizePercent(context, 0.25)
+          .build()
+      }
+      .components {
+        add(VaultThumbnailKeyer())
+        add(VaultThumbnailFetcher.Factory(thumbnailStore))
+      }
+      .build()
 }

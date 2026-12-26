@@ -19,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.CreateNewFolder
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Unarchive
@@ -48,10 +49,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import java.time.LocalDate
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import lt.ongsa.heliotrope.android.data.remote.SourceExtractorRegistry
 import lt.ongsa.heliotrope.android.data.repository.VaultRepository
 import lt.ongsa.heliotrope.android.data.storage.SafPortabilityBridge
+import lt.ongsa.heliotrope.android.data.storage.ThumbnailCacheStats
+import lt.ongsa.heliotrope.android.data.storage.ThumbnailStore
 import lt.ongsa.heliotrope.android.domain.model.VaultStats
 import lt.ongsa.heliotrope.android.ui.components.formatByteSize
 
@@ -61,17 +66,24 @@ fun VaultSettingsScreen(
   repository: VaultRepository,
   safPortability: SafPortabilityBridge,
   sourceExtractors: SourceExtractorRegistry,
+  thumbnailStore: ThumbnailStore,
   onBack: () -> Unit,
 ) {
   val scope = rememberCoroutineScope()
   val revision by repository.revision.collectAsState()
   var stats by remember { mutableStateOf<VaultStats?>(null) }
+  var thumbStats by remember { mutableStateOf<ThumbnailCacheStats?>(null) }
   var isBusy by remember { mutableStateOf(false) }
   var resultMessage by remember { mutableStateOf<String?>(null) }
   var isError by remember { mutableStateOf(false) }
 
-  LaunchedEffect(revision) {
+  suspend fun refreshStats() {
     stats = repository.getStats()
+    thumbStats = withContext(Dispatchers.IO) { thumbnailStore.stats() }
+  }
+
+  LaunchedEffect(revision) {
+    refreshStats()
   }
 
   fun runJob(label: String, block: suspend () -> String) {
@@ -81,6 +93,7 @@ fun VaultSettingsScreen(
       resultMessage = "$label..."
       try {
         resultMessage = block()
+        refreshStats()
       } catch (e: Exception) {
         isError = true
         resultMessage = "$label failed: ${e.message ?: e::class.java.simpleName}"
@@ -176,6 +189,9 @@ fun VaultSettingsScreen(
             StatRow("Active Posts", s.postCount.toString())
             StatRow("Unique Tags", s.tagCount.toString())
             StatRow("Media Storage", formatByteSize(s.totalMediaBytes))
+            thumbStats?.let { ts ->
+              StatRow("Thumbnail Cache", "${ts.fileCount} files · ${formatByteSize(ts.totalBytes)}")
+            }
             StatRow("Applied Op-Log Events", s.opCount.toString())
             StatRow("Device ID", s.deviceId)
             StatRow(
@@ -292,6 +308,20 @@ fun VaultSettingsScreen(
           Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
           Spacer(Modifier.width(8.dp))
           Text("Rebuild Index from Op-Log")
+        }
+        OutlinedButton(
+          onClick = {
+            runJob("Clearing thumbnail cache") {
+              val cleared = withContext(Dispatchers.IO) { thumbnailStore.clearAll() }
+              "Cleared $cleared cached thumbnail(s). Thumbnails will regenerate automatically on demand."
+            }
+          },
+          enabled = !isBusy,
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Icon(Icons.Default.DeleteSweep, contentDescription = null, modifier = Modifier.size(18.dp))
+          Spacer(Modifier.width(8.dp))
+          Text("Clear Thumbnail Cache")
         }
       }
 

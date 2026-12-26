@@ -10,26 +10,28 @@ import coil3.size.Scale
 import coil3.size.Size
 import java.io.File
 import kotlin.math.abs
+import lt.ongsa.heliotrope.android.data.storage.VaultThumbnailKey
 
 fun thumbnailCacheKey(sha256: String): String = "heliotrope_thumb_$sha256"
 
 fun heroImageCacheKey(sha256: String): String = "heliotrope_hero_$sha256"
 
 /**
- * Shared Coil [ImageRequest] for Gallery thumbnails.
- * Uses `Scale.FILL` so the decoded bitmap retains the full uncropped aspect ratio of the original
- * image while keeping memory low, letting GPU `ContentScale.Crop` crop cleanly without baking
- * a square crop into the cached placeholder used during hero flights.
+ * Shared Coil [ImageRequest] for Gallery thumbnails backed by [VaultThumbnailFetcher] and the
+ * persistent WebP thumbnail disk cache.
+ *
+ * Uses `Size.ORIGINAL` because the cached `.webp` is already pre-scaled to 512px short-side
+ * (retaining full uncropped aspect ratio), avoiding redundant Coil rescaling while giving
+ * [HeroFlightOverlay] an instant memory-cache placeholder with zero crop mismatch.
  */
 fun buildThumbnailImageRequest(
   context: Context,
   mediaFile: File,
   sha256: String,
 ): ImageRequest = ImageRequest.Builder(context)
-  .data(mediaFile)
+  .data(VaultThumbnailKey(sha256 = sha256, mediaFile = mediaFile))
   .memoryCacheKey(thumbnailCacheKey(sha256))
-  .size(Size(512, 512))
-  .scale(Scale.FILL)
+  .size(Size.ORIGINAL)
   .crossfade(false)
   .build()
 

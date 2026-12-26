@@ -11,6 +11,7 @@ import lt.ongsa.heliotrope.android.data.oplog.OpLogStore
 import lt.ongsa.heliotrope.android.data.oplog.VaultOp
 import lt.ongsa.heliotrope.android.data.oplog.VaultOpType
 import lt.ongsa.heliotrope.android.data.storage.BlobStore
+import lt.ongsa.heliotrope.android.data.storage.ThumbnailStore
 import lt.ongsa.heliotrope.android.domain.model.ParsedTagInput
 import lt.ongsa.heliotrope.android.domain.model.PostDetail
 import lt.ongsa.heliotrope.android.domain.model.PostSummary
@@ -40,6 +41,7 @@ class VaultRepository(
   val opLogStore: OpLogStore,
   val blobStore: BlobStore,
   val index: VaultIndex,
+  val thumbnailStore: ThumbnailStore? = null,
 ) {
   private val _revision = MutableStateFlow(0L)
   val revision: StateFlow<Long> = _revision.asStateFlow()
@@ -483,6 +485,13 @@ class VaultRepository(
       _revision.value++
     }
 
+    // Pre-warm derived thumbnail disk cache (best-effort, non-fatal).
+    try {
+      thumbnailStore?.getOrCreate(stored.sha256, stored.file)
+    } catch (_: Throwable) {
+      // Lazy regeneration will retry when scrolled into view.
+    }
+
     SavedPostResult(sha256 = stored.sha256, mergedIntoExisting = alreadyActive)
   }
 
@@ -597,6 +606,7 @@ class VaultRepository(
     opLogStore.appendLocalOps(listOf(op))
     index.applyOps(listOf(op))
     blobStore.deleteBlob(sha256, existing.extension)
+    thumbnailStore?.delete(sha256)
     _revision.value++
   }
 
