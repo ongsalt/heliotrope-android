@@ -78,13 +78,13 @@ val HeroSnapBackSpring: SpringSpec<Rect> = spring(
 val PageSlideEnterSpring: SpringSpec<Float> = spring(
   dampingRatio = 0.88f,
   stiffness = 430f,
-  visibilityThreshold = 1f,
+  visibilityThreshold = 0.05f,
 )
 
 val PageSlidePopSpring: SpringSpec<Float> = spring(
   dampingRatio = 0.86f,
   stiffness = 370f,
-  visibilityThreshold = 1.5f,
+  visibilityThreshold = 0.05f,
 )
 
 /**
