@@ -32,15 +32,31 @@ jobs:
           distribution: temurin
           java-version: 21
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Install Android SDK 37.1 & Build Tools 37.0.0
         run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "${SDKMANAGER}" ]]; then
+            SDKMANAGER="$(command -v sdkmanager || true)"
+          fi
+          if [[ ! -x "${SDKMANAGER}" ]]; then
+            for candidate in "${SDK_ROOT}"/cmdline-tools/*/bin/sdkmanager; do
+              if [[ -x "${candidate}" ]]; then
+                SDKMANAGER="${candidate}"
+                break
+              fi
+            done
+          fi
+          if [[ ! -x "${SDKMANAGER}" ]]; then
+            echo "::error::Could not locate sdkmanager under ${SDK_ROOT}"
+            exit 1
+          fi
+          echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
+          echo "Using sdkmanager: ${SDKMANAGER}"
           set +o pipefail
-          yes | sdkmanager --licenses >/dev/null
+          yes | "${SDKMANAGER}" --licenses >/dev/null
           set -o pipefail
-          sdkmanager "platforms;android-37.1" "build-tools;37.0.0"
+          "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" "platforms;android-37.1" "build-tools;37.0.0"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
