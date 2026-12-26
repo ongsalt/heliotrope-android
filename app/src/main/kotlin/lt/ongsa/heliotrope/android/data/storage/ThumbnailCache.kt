@@ -12,11 +12,15 @@ import coil3.key.Keyer
 import coil3.request.Options
 import java.io.File
 import java.io.FileOutputStream
-import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import lt.ongsa.heliotrope.android.domain.util.ImageDimensions
 import lt.ongsa.heliotrope.android.ui.transition.thumbnailCacheKey
@@ -27,6 +31,13 @@ const val DEFAULT_THUMB_SHORT_SIDE_PX = 512
 const val DEFAULT_THUMB_MAX_LONG_SIDE_PX = 1024
 private const val THUMB_CACHE_SUBDIR = "v1"
 private const val THUMB_WEBP_QUALITY = 82
+
+/**
+ * Default thumbnail decode concurrency: half the CPU cores (clamped 2..6) so heavy bitmap decodes
+ * scale with the device while leaving CPU + memory headroom for the 120Hz UI/RenderThread.
+ */
+fun defaultThumbnailConcurrency(): Int =
+  (Runtime.getRuntime().availableProcessors() / 2).coerceIn(2, 6)
 
 data class ThumbnailCacheStats(
   val fileCount: Int,
@@ -39,10 +50,10 @@ data class ThumbnailCacheStats(
  */
 interface ThumbnailStore {
   fun thumbnailFileFor(sha256: String): File
-  fun getOrCreate(sha256: String, sourceFile: File): File?
-  fun delete(sha256: String)
-  fun clearAll(): Int
-  fun stats(): ThumbnailCacheStats
+  suspend fun getOrCreate(sha256: String, sourceFile: File): File?
+  suspend fun delete(sha256: String)
+  suspend fun clearAll(): Int
+  suspend fun stats(): ThumbnailCacheStats
 }
 
 /** Strategy interface so thumbnail encoding is injectable and testable on pure JVM. */
@@ -118,90 +129,138 @@ class AndroidImageDecoderThumbnailEncoder : ThumbnailEncoder {
 }
 
 /**
- * Sharded, atomic, per-SHA deduplicated thumbnail disk cache at
- * `<cacheRoot>/v1/<sha256[0..1]>/<sha256>.webp`.
+ * Pure Kotlin-coroutine thumbnail disk cache at `<cacheRoot>/v1/<sha256[0..1]>/<sha256>.webp`.
+ *
+ * Uses [Mutex] + [CompletableDeferred] singleflight deduplication and
+ * `Dispatchers.IO.limitedParallelism(...)` to cap simultaneous full-resolution bitmap decodes
+ * without blocking carrier threads or saturating `Dispatchers.Default` / UI cores.
  */
 class ThumbnailDiskCache(
   private val cacheRoot: File,
   private val targetShortSidePx: Int = DEFAULT_THUMB_SHORT_SIDE_PX,
   private val maxLongSidePx: Int = DEFAULT_THUMB_MAX_LONG_SIDE_PX,
+  maxConcurrentEncodes: Int = defaultThumbnailConcurrency(),
   private val encoder: ThumbnailEncoder = AndroidImageDecoderThumbnailEncoder(),
 ) : ThumbnailStore {
 
   private val versionDir: File = File(cacheRoot, THUMB_CACHE_SUBDIR)
-  private val locks = ConcurrentHashMap<String, Any>()
+  private val inFlightMutex = Mutex()
+  private val inFlight = HashMap<String, CompletableDeferred<File?>>()
+  private val encodeDispatcher = Dispatchers.IO.limitedParallelism(maxConcurrentEncodes.coerceAtLeast(1))
 
   override fun thumbnailFileFor(sha256: String): File {
     val cleanSha = sha256.lowercase()
     return File(File(versionDir, cleanSha.take(2)), "$cleanSha.webp")
   }
 
-  override fun getOrCreate(sha256: String, sourceFile: File): File? {
+  override suspend fun getOrCreate(sha256: String, sourceFile: File): File? {
     val cleanSha = sha256.lowercase()
     val target = thumbnailFileFor(cleanSha)
 
-    // Fast path: disk cache hit without locking.
-    if (target.exists() && target.length() > 0L) return target
-    if (!sourceFile.exists() || sourceFile.length() <= 0L) return null
+    // Fast path: disk cache hit without touching mutex or semaphore.
+    val hit = withContext(Dispatchers.IO) { target.exists() && target.length() > 0L }
+    if (hit) return target
 
-    val lock = locks.computeIfAbsent(cleanSha) { Any() }
-    return synchronized(lock) {
-      try {
-        if (target.exists() && target.length() > 0L) return@synchronized target
-        target.parentFile?.mkdirs()
-        val tmp = File(target.parentFile, "$cleanSha.webp.tmp")
-        if (tmp.exists()) tmp.delete()
+    val sourceValid = withContext(Dispatchers.IO) { sourceFile.exists() && sourceFile.length() > 0L }
+    if (!sourceValid) return null
 
-        val encoded = encoder.encodeToWebp(
-          sourceFile = sourceFile,
-          outputFile = tmp,
-          targetShortSidePx = targetShortSidePx,
-          maxLongSidePx = maxLongSidePx,
-        )
-        if (!encoded || !tmp.exists() || tmp.length() <= 0L) {
-          tmp.delete()
-          return@synchronized null
+    var isOwner = false
+    val deferred = inFlightMutex.withLock {
+      inFlight[cleanSha] ?: CompletableDeferred<File?>().also {
+        inFlight[cleanSha] = it
+        isOwner = true
+      }
+    }
+
+    if (!isOwner) {
+      // Waiters suspend cleanly and cancel immediately if their grid cell scrolls off-screen.
+      return deferred.await()
+    }
+
+    try {
+      val result = withContext(encodeDispatcher) {
+        if (target.exists() && target.length() > 0L) {
+          target
+        } else {
+          encodeAtomically(cleanSha, sourceFile, target)
         }
-
-        if (!tmp.renameTo(target)) {
-          tmp.copyTo(target, overwrite = true)
-          tmp.delete()
+      }
+      deferred.complete(result)
+      return result
+    } catch (ce: CancellationException) {
+      deferred.complete(null)
+      throw ce
+    } catch (_: Throwable) {
+      deferred.complete(null)
+      return null
+    } finally {
+      withContext(NonCancellable) {
+        inFlightMutex.withLock {
+          if (inFlight[cleanSha] === deferred) {
+            inFlight.remove(cleanSha)
+          }
         }
-        target.takeIf { it.exists() && it.length() > 0L }
-      } finally {
-        locks.remove(cleanSha, lock)
+        if (!deferred.isCompleted) {
+          deferred.complete(null)
+        }
       }
     }
   }
 
-  override fun delete(sha256: String) {
+  private fun encodeAtomically(cleanSha: String, sourceFile: File, target: File): File? {
+    target.parentFile?.mkdirs()
+    val tmp = File(target.parentFile, "$cleanSha.webp.tmp")
+    if (tmp.exists()) tmp.delete()
+
+    val encoded = encoder.encodeToWebp(
+      sourceFile = sourceFile,
+      outputFile = tmp,
+      targetShortSidePx = targetShortSidePx,
+      maxLongSidePx = maxLongSidePx,
+    )
+    if (!encoded || !tmp.exists() || tmp.length() <= 0L) {
+      tmp.delete()
+      return null
+    }
+
+    if (!tmp.renameTo(target)) {
+      tmp.copyTo(target, overwrite = true)
+      tmp.delete()
+    }
+    return target.takeIf { it.exists() && it.length() > 0L }
+  }
+
+  override suspend fun delete(sha256: String) {
     val cleanSha = sha256.lowercase()
-    val lock = locks.computeIfAbsent(cleanSha) { Any() }
-    synchronized(lock) {
-      try {
-        val target = thumbnailFileFor(cleanSha)
-        if (target.exists()) target.delete()
-        val tmp = File(target.parentFile, "$cleanSha.webp.tmp")
-        if (tmp.exists()) tmp.delete()
-      } finally {
-        locks.remove(cleanSha, lock)
+    val pending = inFlightMutex.withLock { inFlight[cleanSha] }
+    pending?.join()
+    withContext(Dispatchers.IO) {
+      val target = thumbnailFileFor(cleanSha)
+      if (target.exists()) target.delete()
+      val tmp = File(target.parentFile, "$cleanSha.webp.tmp")
+      if (tmp.exists()) tmp.delete()
+    }
+  }
+
+  override suspend fun clearAll(): Int {
+    val pendingList = inFlightMutex.withLock { inFlight.values.toList() }
+    for (pending in pendingList) {
+      pending.join()
+    }
+    return withContext(Dispatchers.IO) {
+      if (!cacheRoot.exists()) return@withContext 0
+      var removed = 0
+      cacheRoot.walkBottomUp().forEach { f ->
+        if (f == cacheRoot) return@forEach
+        if (f.isFile && f.name.endsWith(".webp")) removed++
+        f.delete()
       }
+      removed
     }
   }
 
-  override fun clearAll(): Int {
-    if (!cacheRoot.exists()) return 0
-    var removed = 0
-    cacheRoot.walkBottomUp().forEach { f ->
-      if (f == cacheRoot) return@forEach
-      if (f.isFile && f.name.endsWith(".webp")) removed++
-      f.delete()
-    }
-    return removed
-  }
-
-  override fun stats(): ThumbnailCacheStats {
-    if (!versionDir.exists()) return ThumbnailCacheStats(0, 0L)
+  override suspend fun stats(): ThumbnailCacheStats = withContext(Dispatchers.IO) {
+    if (!versionDir.exists()) return@withContext ThumbnailCacheStats(0, 0L)
     var count = 0
     var bytes = 0L
     versionDir.walkTopDown().forEach { f ->
@@ -210,7 +269,7 @@ class ThumbnailDiskCache(
         bytes += f.length()
       }
     }
-    return ThumbnailCacheStats(fileCount = count, totalBytes = bytes)
+    ThumbnailCacheStats(fileCount = count, totalBytes = bytes)
   }
 }
 
@@ -229,9 +288,9 @@ class VaultThumbnailFetcher(
   private val data: VaultThumbnailKey,
   private val thumbnailStore: ThumbnailStore,
 ) : Fetcher {
-  override suspend fun fetch(): FetchResult = withContext(Dispatchers.IO) {
+  override suspend fun fetch(): FetchResult {
     val thumbFile = thumbnailStore.getOrCreate(data.sha256, data.mediaFile)
-    if (thumbFile != null) {
+    return if (thumbFile != null) {
       SourceFetchResult(
         source = ImageSource(file = thumbFile.toOkioPath(), fileSystem = FileSystem.SYSTEM),
         mimeType = "image/webp",

@@ -49,9 +49,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import java.time.LocalDate
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import lt.ongsa.heliotrope.android.data.remote.SourceExtractorRegistry
 import lt.ongsa.heliotrope.android.data.repository.VaultRepository
 import lt.ongsa.heliotrope.android.data.storage.SafPortabilityBridge
@@ -79,7 +77,7 @@ fun VaultSettingsScreen(
 
   suspend fun refreshStats() {
     stats = repository.getStats()
-    thumbStats = withContext(Dispatchers.IO) { thumbnailStore.stats() }
+    thumbStats = thumbnailStore.stats()
   }
 
   LaunchedEffect(revision) {
@@ -312,7 +310,7 @@ fun VaultSettingsScreen(
         OutlinedButton(
           onClick = {
             runJob("Clearing thumbnail cache") {
-              val cleared = withContext(Dispatchers.IO) { thumbnailStore.clearAll() }
+              val cleared = thumbnailStore.clearAll()
               "Cleared $cleared cached thumbnail(s). Thumbnails will regenerate automatically on demand."
             }
           },

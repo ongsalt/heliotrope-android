@@ -3,7 +3,11 @@ package lt.ongsa.heliotrope.android.data
 import java.io.File
 import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import lt.ongsa.heliotrope.android.data.index.InMemoryVaultIndex
 import lt.ongsa.heliotrope.android.data.oplog.OpLogStore
 import lt.ongsa.heliotrope.android.data.repository.VaultRepository
@@ -52,7 +56,7 @@ class ThumbnailCacheTest {
   }
 
   @Test
-  fun diskCacheCachesAtomicallyRecoversCorruptAndClears() {
+  fun diskCacheCachesAtomicallyRecoversCorruptAndClears() = runTest {
     val cacheRoot = tempFolder.newFolder("thumbs")
     val srcFile = File(tempFolder.root, "source.png").apply { writeBytes(fakePngBytes(1200, 1600, 7)) }
     val encodeCalls = AtomicInteger(0)
@@ -91,6 +95,49 @@ class ThumbnailCacheTest {
     assertEquals(1, cache.clearAll())
     assertEquals(0, cache.stats().fileCount)
     assertNull(cache.getOrCreate(sha, File(tempFolder.root, "missing.png")))
+  }
+
+  @Test
+  fun singleflightDeduplicatesSameShaAndSemaphoreCapsConcurrentEncodes() = runTest {
+    val cacheRoot = tempFolder.newFolder("concurrentThumbs")
+    val encodeCalls = AtomicInteger(0)
+    val activeEncodes = AtomicInteger(0)
+    val peakEncodes = AtomicInteger(0)
+
+    val slowEncoder = ThumbnailEncoder { _, out, _, _ ->
+      encodeCalls.incrementAndGet()
+      val active = activeEncodes.incrementAndGet()
+      peakEncodes.accumulateAndGet(active, ::maxOf)
+      Thread.sleep(40)
+      out.writeBytes(byteArrayOf(1, 2, 3, 4))
+      activeEncodes.decrementAndGet()
+      true
+    }
+
+    val cache = ThumbnailDiskCache(
+      cacheRoot = cacheRoot,
+      maxConcurrentEncodes = 2,
+      encoder = slowEncoder,
+    )
+
+    val srcFile = File(tempFolder.root, "shared.png").apply { writeBytes(fakePngBytes(1000, 1000, 1)) }
+    val sameSha = "1111111111111111111111111111111111111111111111111111111111111111"
+
+    // 1. 8 concurrent callers for the same SHA -> singleflight encodes exactly once!
+    val sameResults = withContext(Dispatchers.Default) {
+      (1..8).map { async { cache.getOrCreate(sameSha, srcFile) } }.awaitAll()
+    }
+    assertEquals(1, encodeCalls.get())
+    assertTrue(sameResults.all { it != null && it.exists() })
+
+    // 2. 6 distinct SHAs with maxConcurrentEncodes = 2 -> peak concurrency never exceeds 2!
+    val distinctShas = (2..7).map { i -> "%064x".format(i) }
+    val distinctResults = withContext(Dispatchers.Default) {
+      distinctShas.map { sha -> async { cache.getOrCreate(sha, srcFile) } }.awaitAll()
+    }
+    assertTrue(distinctResults.all { it != null && it.exists() })
+    assertEquals(1 + distinctShas.size, encodeCalls.get())
+    assertTrue("Expected peak encodes <= 2, got ${peakEncodes.get()}", peakEncodes.get() <= 2)
   }
 
   @Test
