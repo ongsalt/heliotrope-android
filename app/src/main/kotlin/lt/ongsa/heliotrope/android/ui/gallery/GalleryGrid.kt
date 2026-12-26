@@ -9,8 +9,10 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -31,8 +33,9 @@ import lt.ongsa.heliotrope.android.ui.transition.buildThumbnailImageRequest
 fun GalleryGrid(
   posts: List<PostSummary>,
   repository: VaultRepository,
-  onOpenPost: (PostSummary) -> Unit,
+  onOpenPost: (index: Int, post: PostSummary) -> Unit,
   modifier: Modifier = Modifier,
+  gridState: LazyGridState = rememberLazyGridState(),
   minColumnWidth: Dp = 120.dp,
   bottomContentPadding: Dp = 88.dp,
 ) {
@@ -41,12 +44,13 @@ fun GalleryGrid(
 
   LazyVerticalGrid(
     columns = GridCells.Adaptive(minSize = minColumnWidth),
+    state = gridState,
     modifier = modifier.fillMaxSize(),
     contentPadding = PaddingValues(start = 2.dp, end = 2.dp, top = 2.dp, bottom = bottomContentPadding),
     horizontalArrangement = Arrangement.spacedBy(2.dp),
     verticalArrangement = Arrangement.spacedBy(2.dp),
   ) {
-    items(posts, key = { it.sha256 }) { post ->
+    itemsIndexed(posts, key = { _, post -> post.sha256 }) { index, post ->
       val file = remember(post.sha256, post.extension) {
         repository.mediaFileFor(post.sha256, post.extension)
       }
@@ -61,7 +65,7 @@ fun GalleryGrid(
             heroController?.registerCellBounds(post.sha256, coords)
           }
           .background(MaterialTheme.colorScheme.surfaceVariant)
-          .clickable { onOpenPost(post) },
+          .clickable { onOpenPost(index, post) },
       ) {
         AsyncImage(
           model = request,

@@ -2,6 +2,7 @@ package lt.ongsa.heliotrope.android
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -12,13 +13,17 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.layout.onGloballyPositioned
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.launch
+import lt.ongsa.heliotrope.android.domain.model.PostSummary
 import lt.ongsa.heliotrope.android.domain.model.SearchFilter
 import lt.ongsa.heliotrope.android.domain.model.TagEntity
+import lt.ongsa.heliotrope.android.ui.detail.PostDetailPagerScreen
 import lt.ongsa.heliotrope.android.ui.detail.PostDetailScreen
 import lt.ongsa.heliotrope.android.ui.gallery.GalleryScreen
 import lt.ongsa.heliotrope.android.ui.importer.ImportScreen
@@ -34,10 +39,8 @@ private val layerIdGenerator = AtomicLong(1L)
 private fun nextLayerId(): Long = layerIdGenerator.getAndIncrement()
 
 private data class DetailSession(
-  val sha256: String,
-  val extension: String = "",
-  val width: Int = 0,
-  val height: Int = 0,
+  val posts: List<PostSummary>,
+  val initialIndex: Int,
   val visitId: Long = nextLayerId(),
 )
 
@@ -238,6 +241,8 @@ private fun GalleryLayerHost(
   onOpenVaultSettings: () -> Unit,
 ) {
   val heroController = rememberHeroTransitionController()
+  val gridState = rememberLazyGridState()
+  val scope = rememberCoroutineScope()
   val revision by app.vaultRepository.revision.collectAsState()
   var activeFilters by remember { mutableStateOf(initialFilters) }
   var activeDetail by remember { mutableStateOf<DetailSession?>(null) }
@@ -272,17 +277,17 @@ private fun GalleryLayerHost(
         repository = app.vaultRepository,
         activeFilters = activeFilters,
         onActiveFiltersChange = { activeFilters = it },
-        onOpenPost = { post ->
+        gridState = gridState,
+        onOpenPost = { queryPosts, initialIndex ->
+          val post = queryPosts.getOrNull(initialIndex) ?: return@GalleryScreen
           val mediaFile = app.vaultRepository.mediaFileFor(post.sha256, post.extension)
           heroController.openPost(
             sha256 = post.sha256,
             mediaFile = mediaFile,
             onPushRoute = {
               activeDetail = DetailSession(
-                sha256 = post.sha256,
-                extension = post.extension,
-                width = post.width,
-                height = post.height,
+                posts = queryPosts,
+                initialIndex = initialIndex,
               )
             },
           )
@@ -307,11 +312,9 @@ private fun GalleryLayerHost(
 
       activeDetail?.let { detail ->
         key(detail.visitId) {
-          PostDetailScreen(
-            sha256 = detail.sha256,
-            initialExtension = detail.extension,
-            initialWidth = detail.width,
-            initialHeight = detail.height,
+          PostDetailPagerScreen(
+            initialPosts = detail.posts,
+            initialIndex = detail.initialIndex,
             isTopLayer = isTopLayer,
             repository = app.vaultRepository,
             onBack = {
@@ -320,6 +323,14 @@ private fun GalleryLayerHost(
               }
             },
             onTagClick = onPushTagSearch,
+            onCurrentPageChanged = { pageIndex, _ ->
+              // Keep the underlying Gallery cell scrolled into view so dismissing from any paged
+              // image flies straight back into its exact cell!
+              val visible = gridState.layoutInfo.visibleItemsInfo.any { it.index == pageIndex }
+              if (!visible) {
+                scope.launch { gridState.scrollToItem(pageIndex) }
+              }
+            },
           )
         }
       }

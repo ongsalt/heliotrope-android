@@ -88,19 +88,19 @@ val PageSlidePopSpring: SpringSpec<Float> = spring(
 )
 
 /**
- * Decides whether releasing a rightward hero swipe-dismiss gesture should commit pop vs spring back.
- * Leftward dismiss is handled via Android's OS right-edge predictive back gesture.
+ * Decides whether releasing a downward hero pull-to-dismiss gesture should commit pop vs spring back.
+ * Note: [dismissThresholdPx] is `220.dp` (not full screen height), so `0.32f` is ~`70.dp`.
  */
-fun shouldCommitHeroSwipeDismiss(
-  dx: Float,
-  velocityX: Float,
+fun shouldCommitHeroPullDownDismiss(
+  dy: Float,
+  velocityY: Float,
   dismissThresholdPx: Float,
 ): Boolean {
-  if (dx <= 0f || dismissThresholdPx <= 0f) return false
-  // Explicit flick back left cancels dismiss even if past distance threshold.
-  if (velocityX < -450f) return false
-  val fraction = dx / dismissThresholdPx
-  return fraction >= 0.45f || (fraction >= 0.10f && velocityX > 1100f)
+  if (dy <= 0f || dismissThresholdPx <= 0f) return false
+  // Explicit flick back upward cancels dismiss even if past distance threshold.
+  if (velocityY < -450f) return false
+  val fraction = dy / dismissThresholdPx
+  return fraction >= 0.32f || (fraction >= 0.10f && velocityY > 950f)
 }
 
 /**

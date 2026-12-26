@@ -146,16 +146,15 @@ class HeroTransitionController(
   var rootCoords: LayoutCoordinates? = null
 
   private val cellBounds = HashMap<String, Rect>()
+  private val detailBoundsBySha = HashMap<String, Rect>()
 
-  /** Currently mounted PostDetail hero slot bounds in [rootCoords] space (tracks scroll too!). */
-  var detailHeroBounds by mutableStateOf<Rect?>(null)
-    private set
+  /** Currently mounted PostDetail hero slot bounds for [activeHero] in [rootCoords] space. */
+  val detailHeroBounds: Rect?
+    get() = activeHero?.sha256?.let { detailBoundsBySha[it] }
 
   /** Top edge of PostDetail's scroll viewport (below TopAppBar) in [rootCoords] space. */
   var detailViewportTop by mutableStateOf<Float?>(null)
     private set
-
-  private var detailBoundsSha: String? = null
 
   var activeHero by mutableStateOf<ActiveHeroSpec?>(null)
     private set
@@ -271,8 +270,7 @@ class HeroTransitionController(
     if (!root.isAttached || !coords.isAttached) return
     val rect = root.localBoundingBoxOf(coords, clipBounds = false)
     if (rect.width <= 0f || rect.height <= 0f) return
-    detailBoundsSha = sha256
-    detailHeroBounds = rect
+    detailBoundsBySha[sha256] = rect
 
     if (activeHero?.sha256 == sha256) {
       when {
@@ -288,6 +286,36 @@ class HeroTransitionController(
         }
       }
     }
+  }
+
+  /**
+   * Syncs the active hero when the user swipes horizontally inside `PostDetail`'s `HorizontalPager`,
+   * so Gallery underneath hides the new active cell and dismissing flies straight into it!
+   */
+  fun syncActiveHero(sha256: String, mediaFile: File?) {
+    if (activeHero?.sha256 == sha256) return
+    if (phase == HeroPhase.Dragging) return
+
+    if (phase == HeroPhase.Opening || phase == HeroPhase.SnappingBack) {
+      rectJob?.cancel()
+      rectJob = null
+      chromeJob?.cancel()
+      chromeJob = null
+      decorationJob?.cancel()
+      decorationJob = null
+      liveDragRect = null
+      liveChromeAlpha = null
+      liveDecorationProgress = null
+      targetAnchorTopLeft = null
+      targetScrollDelta = Offset.Zero
+      scope.launch {
+        chromeAlphaAnim.snapTo(1f)
+        decorationAnim.snapTo(0f)
+      }
+    }
+
+    activeHero = ActiveHeroSpec(sha256 = sha256, mediaFile = mediaFile)
+    phase = HeroPhase.Resting
   }
 
   fun openPost(sha256: String, mediaFile: File?, onPushRoute: () -> Unit) {
@@ -342,9 +370,7 @@ class HeroTransitionController(
     }
 
     activeHero = ActiveHeroSpec(sha256 = sha256, mediaFile = mediaFile)
-    if (detailBoundsSha != sha256) {
-      detailHeroBounds = null
-    }
+    detailBoundsBySha.remove(sha256)
 
     if (startRect != null && startRect.width > 0f && startRect.height > 0f) {
       phase = HeroPhase.Opening
@@ -359,7 +385,7 @@ class HeroTransitionController(
       }
       onPushRoute()
 
-      val knownTarget = detailHeroBounds?.takeIf { detailBoundsSha == sha256 }
+      val knownTarget = detailBoundsBySha[sha256]
       if (knownTarget != null) {
         val vel = pendingOpenVelocity
         pendingOpenVelocity = Rect.Zero
@@ -402,11 +428,12 @@ class HeroTransitionController(
 
   /**
    * Begins a direct 2D drag (or catches an active snap-back / opening flight seamlessly!).
-   * Returns the initial offset relative to the resting hero center.
+   * Returns the initial offset relative to the resting hero center, or `null` if the hero
+   * is not ready to be dragged yet.
    */
-  fun beginDirectDrag(sha256: String): Offset {
-    if (activeHero?.sha256 != sha256) return Offset.Zero
-    val resting = detailHeroBounds?.takeIf { detailBoundsSha == sha256 } ?: return Offset.Zero
+  fun beginDirectDrag(sha256: String): Offset? {
+    if (activeHero?.sha256 != sha256) return null
+    val resting = detailBoundsBySha[sha256] ?: return null
 
     val currentRect = displayRect ?: resting
     rectJob?.cancel()
@@ -433,7 +460,7 @@ class HeroTransitionController(
 
   fun updatePredictiveBack(sha256: String, offset: Offset, progress: Float) {
     if (activeHero?.sha256 != sha256) return
-    val resting = detailHeroBounds?.takeIf { detailBoundsSha == sha256 } ?: return
+    val resting = detailBoundsBySha[sha256] ?: return
     if (phase != HeroPhase.Dragging) {
       rectJob?.cancel()
       rectJob = null
@@ -453,9 +480,9 @@ class HeroTransitionController(
   private fun applyDragTransform(offset: Offset, forcedProgress: Float?) {
     val base = dragBaseRect ?: return
     val manualFraction = if (forcedProgress != null) {
-      (abs(offset.x) / dismissThresholdPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
+      (maxOf(abs(offset.x), abs(offset.y)) / dismissThresholdPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
     } else {
-      (offset.x / dismissThresholdPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
+      (offset.y / dismissThresholdPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
     }
     val fraction = if (forcedProgress != null) maxOf(manualFraction, forcedProgress) else manualFraction
     val scale = lerp(1f, 0.68f, fraction)
@@ -476,7 +503,7 @@ class HeroTransitionController(
 
   fun finishDirectDrag(velocity: Velocity, onPopRoute: () -> Unit) {
     if (phase != HeroPhase.Dragging) return
-    if (shouldCommitHeroSwipeDismiss(dragOffset.x, velocity.x, dismissThresholdPx)) {
+    if (shouldCommitHeroPullDownDismiss(dragOffset.y, velocity.y, dismissThresholdPx)) {
       commitDismiss(velocity = velocity, onPopRoute = onPopRoute)
     } else {
       cancelDrag(velocity = velocity)
@@ -485,7 +512,7 @@ class HeroTransitionController(
 
   fun cancelDrag(velocity: Velocity = Velocity.Zero) {
     if (phase != HeroPhase.Dragging) return
-    val target = detailHeroBounds?.takeIf { detailBoundsSha == activeHero?.sha256 } ?: dragBaseRect
+    val target = activeHero?.sha256?.let { detailBoundsBySha[it] } ?: dragBaseRect
     val start = displayRect ?: rectAnim.value
     val startAlpha = liveChromeAlpha ?: chromeAlphaAnim.value
     val startDecoration = liveDecorationProgress ?: decorationAnim.value
@@ -563,8 +590,7 @@ class HeroTransitionController(
       return
     }
 
-    val startRect = displayRect
-      ?: detailHeroBounds?.takeIf { detailBoundsSha == hero.sha256 }
+    val startRect = displayRect ?: detailBoundsBySha[hero.sha256]
     val targetRect = cellBounds[hero.sha256]
     val startAlpha = liveChromeAlpha ?: chromeAlphaAnim.value
     val startDecoration = liveDecorationProgress ?: decorationAnim.value
@@ -660,6 +686,7 @@ class HeroTransitionController(
     targetScrollDelta = Offset.Zero
     dragBaseRect = null
     dragOffset = Offset.Zero
+    detailBoundsBySha.clear()
     activeHero = null
     phase = HeroPhase.Idle
   }

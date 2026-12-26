@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -71,10 +73,11 @@ fun GalleryScreen(
   repository: VaultRepository,
   activeFilters: List<SearchFilter>,
   onActiveFiltersChange: (List<SearchFilter>) -> Unit,
-  onOpenPost: (PostSummary) -> Unit,
+  onOpenPost: (posts: List<PostSummary>, initialIndex: Int) -> Unit,
   onOpenImport: () -> Unit,
   onOpenTags: () -> Unit,
   onOpenVaultSettings: () -> Unit,
+  gridState: LazyGridState = rememberLazyGridState(),
   onBack: (() -> Unit)? = null,
 ) {
   val scope = rememberCoroutineScope()
@@ -280,9 +283,10 @@ fun GalleryScreen(
             GalleryGrid(
               posts = posts,
               repository = repository,
-              onOpenPost = { post ->
+              gridState = gridState,
+              onOpenPost = { index, _ ->
                 dismissKeyboard()
-                onOpenPost(post)
+                onOpenPost(posts, index)
               },
               bottomContentPadding = innerPadding.calculateBottomPadding() + 88.dp,
             )

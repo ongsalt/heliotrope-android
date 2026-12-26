@@ -1,6 +1,6 @@
 package lt.ongsa.heliotrope.android.ui
 
-import lt.ongsa.heliotrope.android.ui.transition.shouldCommitHeroSwipeDismiss
+import lt.ongsa.heliotrope.android.ui.transition.shouldCommitHeroPullDownDismiss
 import lt.ongsa.heliotrope.android.ui.transition.shouldCommitPageSlideDismiss
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -8,19 +8,19 @@ import org.junit.Test
 
 class ZoomTransitionTest {
   @Test
-  fun heroSwipeDismissCommitsOnlyOnRightwardSwipeOrFlick() {
-    // Rightward past 45% distance threshold commits.
-    assertTrue(shouldCommitHeroSwipeDismiss(dx = 95f, velocityX = 0f, dismissThresholdPx = 200f))
-    // Rightward deliberate flick past 10% commits.
-    assertTrue(shouldCommitHeroSwipeDismiss(dx = 25f, velocityX = 1300f, dismissThresholdPx = 200f))
-    // Short/medium slow drag cancels.
-    assertFalse(shouldCommitHeroSwipeDismiss(dx = 60f, velocityX = 0f, dismissThresholdPx = 200f))
+  fun heroPullDownDismissCommitsOnlyOnDownwardPullOrFlick() {
+    // Downward past 32% of dismissThresholdPx (~70dp on 220dp threshold) commits.
+    assertTrue(shouldCommitHeroPullDownDismiss(dy = 70f, velocityY = 0f, dismissThresholdPx = 200f))
+    // Downward deliberate flick past 10% commits.
+    assertTrue(shouldCommitHeroPullDownDismiss(dy = 25f, velocityY = 1050f, dismissThresholdPx = 200f))
+    // Short slow drag cancels.
+    assertFalse(shouldCommitHeroPullDownDismiss(dy = 45f, velocityY = 0f, dismissThresholdPx = 200f))
     // Tiny jitter flick under 10% cancels.
-    assertFalse(shouldCommitHeroSwipeDismiss(dx = 10f, velocityX = 1300f, dismissThresholdPx = 200f))
-    // Leftward drag does not trigger in-page dismiss (leftward back uses OS edge gesture).
-    assertFalse(shouldCommitHeroSwipeDismiss(dx = -120f, velocityX = -1500f, dismissThresholdPx = 200f))
-    // Flick back left cancels even past distance threshold.
-    assertFalse(shouldCommitHeroSwipeDismiss(dx = 120f, velocityX = -600f, dismissThresholdPx = 200f))
+    assertFalse(shouldCommitHeroPullDownDismiss(dy = 10f, velocityY = 1200f, dismissThresholdPx = 200f))
+    // Upward drag does not trigger pull-down dismiss.
+    assertFalse(shouldCommitHeroPullDownDismiss(dy = -120f, velocityY = -1500f, dismissThresholdPx = 200f))
+    // Flick back upward cancels even past distance threshold.
+    assertFalse(shouldCommitHeroPullDownDismiss(dy = 120f, velocityY = -600f, dismissThresholdPx = 200f))
   }
 
   @Test
