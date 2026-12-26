@@ -52,6 +52,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -169,6 +170,26 @@ fun PostDetailPagerScreen(
   // Direct references to each page's ScrollState so pull-down dismiss reads `value == 0` inside
   // pointerInput without ever reading `scrollState.value` in composition (0 recomps/frame).
   val pageScrollStates = remember { HashMap<String, ScrollState>() }
+  val initialOpeningSha = remember(safeInitialPage) { posts[safeInitialPage].sha256 }
+
+  // Feed live horizontal pager + vertical scroll displacement into VisitHeroOverlay during Opening
+  // (read strictly in layout/draw phase -> 0 recompositions, never retargets the spring!).
+  DisposableEffect(visitController, pagerState, initialOpeningSha) {
+    val controller = visitController
+    if (controller != null) {
+      controller.openContentOffsetReader = {
+        val scrollY = pageScrollStates[initialOpeningSha]?.value?.toFloat() ?: 0f
+        val pageWidth = pagerState.layoutInfo.pageSize.toFloat()
+        val pageDelta = (pagerState.currentPage - safeInitialPage) + pagerState.currentPageOffsetFraction
+        Offset(x = -pageDelta * pageWidth, y = -scrollY)
+      }
+    }
+    onDispose {
+      if (controller != null) {
+        controller.openContentOffsetReader = null
+      }
+    }
+  }
 
   fun mediaFileForSummary(summary: PostSummary): File? =
     if (summary.extension.isNotEmpty()) {
@@ -464,6 +485,21 @@ fun PostDetailPagerScreen(
       .then(touchBlockMod)
       .then(pullDownGestureMod),
   ) {
+    // Subtle dark dim scrim on the underlying Gallery/Search page behind the opaque Detail card
+    // (matches PushLayerContainer's 0.18f black scrim, drawn purely in draw phase -> 0 recomps).
+    if (visitController != null) {
+      Box(
+        modifier = Modifier
+          .fillMaxSize()
+          .drawBehind {
+            val scrimAlpha = visitController.backdropScrimAlpha
+            if (scrimAlpha > 0.001f) {
+              drawRect(Color.Black, alpha = scrimAlpha)
+            }
+          },
+      )
+    }
+
     // Layer A: Fixed screen-space opaque rounded card clip for ALL animated phases (Opening,
     // Dragging, SnappingBack, Closing). Uses live 4-corner display/window radii and hosts BOTH
     // Layer B (page content) and VisitHeroOverlay so the hero inherits the exact rounded outline.

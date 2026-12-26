@@ -244,14 +244,20 @@ class DetailVisitController(
   private val dragFractionAnim = Animatable(0f)
   private var liveDragFraction by mutableStateOf<Float?>(null)
 
-  // Corner interpolation anchors for Opening and Closing.
+  // Corner & scrim interpolation anchors for Opening and Closing.
   private var openStartWidthPx = initialContainerRect?.width ?: initialHeroRect?.width ?: 0f
   private var openStartCorners = initialCorners
   private var closeStartWidthPx = 0f
   private var closeTargetWidthPx = 0f
   private var closeStartCorners = ScreenCornerRadiiPx.Zero
+  private var closeStartScrimAlpha = 0f
 
-  // Live scroll tracking during Opening (detail scroll) and Closing (gallery scroll).
+  // Optional layout/draw-phase reader returning the opening page's unscaled local displacement
+  // (horizontal pager drag + vertical scroll) so VisitHeroOverlay tracks live scroll/paging
+  // mid-Opening by adding the scaled delta directly without restarting or retargeting the spring.
+  var openContentOffsetReader: (() -> Offset)? = null
+
+  // Live scroll tracking during Closing (gallery scroll).
   private var targetAnchorTopLeft: Offset? = null
   private var targetScrollDelta by mutableStateOf(Offset.Zero)
 
@@ -269,22 +275,30 @@ class DetailVisitController(
   fun shouldHideDetailHero(sha256: String): Boolean =
     activeSha == sha256 && isHeroOverlayVisible
 
-  /** Current screen-space hero rect in ALL animated phases (`null` at `Resting`). */
+  /** Base screen-space hero rect from the spring / drag (un-shifted by live Opening page scroll). */
   val currentHeroRect: Rect?
     get() {
       if (phase == VisitPhase.Resting) return null
       val base = liveHeroRect ?: heroRectAnim.value
       if (base.width <= 0f || base.height <= 0f) return null
-      return if (liveHeroRect == null && targetScrollDelta != Offset.Zero) {
+      return if (liveHeroRect == null && phase == VisitPhase.Closing && targetScrollDelta != Offset.Zero) {
         base.translate(targetScrollDelta)
       } else {
         base
       }
     }
 
-  /** Hero overlay rect during Opening / Closing. */
+  /** Hero overlay rect during Opening / Closing (includes live pager + vertical scroll delta on Opening). */
   val heroOverlayRect: Rect?
-    get() = if (isHeroOverlayVisible) currentHeroRect else null
+    get() {
+      if (!isHeroOverlayVisible) return null
+      val base = currentHeroRect ?: return null
+      if (phase != VisitPhase.Opening) return base
+      val localDelta = openContentOffsetReader?.invoke() ?: Offset.Zero
+      if (localDelta == Offset.Zero) return base
+      val scale = pageTransform.scale
+      return base.translate(localDelta.x * scale, localDelta.y * scale)
+    }
 
   val currentHeroVelocity: Rect
     get() = heroRectAnim.velocity
@@ -377,11 +391,37 @@ class DetailVisitController(
       }
     }
 
+  /** Subtle dark dim scrim on the underlying Gallery/Search page behind the opaque Detail card. */
+  val backdropScrimAlpha: Float
+    get() = when (phase) {
+      VisitPhase.Resting -> 0f
+      VisitPhase.Opening -> {
+        val clip = containerClipRect ?: return 0f
+        val rootW = cellRegistry.rootSize()?.width ?: return 0f
+        val denom = (rootW - openStartWidthPx).coerceAtLeast(1f)
+        val progress = ((clip.width - openStartWidthPx) / denom).coerceIn(0f, 1f)
+        progress * MAX_BACKDROP_SCRIM_ALPHA
+      }
+      VisitPhase.Dragging, VisitPhase.SnappingBack -> {
+        val frac = (liveDragFraction ?: dragFractionAnim.value).coerceIn(0f, 1f)
+        (1f - frac) * MAX_BACKDROP_SCRIM_ALPHA
+      }
+      VisitPhase.Closing -> {
+        val clip = containerClipRect ?: return 0f
+        val denom = (closeStartWidthPx - closeTargetWidthPx).coerceAtLeast(1f)
+        val remaining = ((clip.width - closeTargetWidthPx) / denom).coerceIn(0f, 1f)
+        remaining * closeStartScrimAlpha
+      }
+    }
+
   val overlayClipTopPx: Float?
-    get() = if (phase == VisitPhase.Opening && targetScrollDelta.y < -0.5f) {
-      detailViewportTop
-    } else {
-      null
+    get() {
+      if (phase != VisitPhase.Opening) return null
+      val localDelta = openContentOffsetReader?.invoke() ?: Offset.Zero
+      if (localDelta.y >= -0.5f) return null
+      val viewportTop = detailViewportTop ?: return null
+      val pt = pageTransform
+      return viewportTop * pt.scale + pt.translationY
     }
 
   private fun floatingDragCorners(screen: ScreenCornerRadiiPx): ScreenCornerRadiiPx =
@@ -500,7 +540,7 @@ class DetailVisitController(
     if (phase == VisitPhase.Closing || activeSha != sha256) return null
     val resting = detailBoundsBySha[sha256] ?: return null
 
-    val current = currentHeroRect ?: resting
+    val current = heroOverlayRect ?: currentHeroRect ?: resting
     val initialOffset = current.center - resting.center
 
     cancelJobs()
@@ -657,9 +697,10 @@ class DetailVisitController(
     val targetCell = cellRegistry.cellRectFor(activeSha)
     val screenRect = rootSize?.let { Rect(0f, 0f, it.width, it.height) }
 
-    val startHeroRect = currentHeroRect ?: restingHero
+    val startHeroRect = heroOverlayRect ?: currentHeroRect ?: restingHero
     val startContainerRect = containerClipRect ?: screenRect
     val startCorners = containerCornerRadiiPx
+    val startScrimAlpha = if (phase == VisitPhase.Resting) MAX_BACKDROP_SCRIM_ALPHA else backdropScrimAlpha
 
     cancelJobs()
     phase = VisitPhase.Closing
@@ -678,6 +719,7 @@ class DetailVisitController(
 
     val containerStart = startContainerRect ?: startHeroRect
     closeStartCorners = startCorners
+    closeStartScrimAlpha = startScrimAlpha
     closeStartWidthPx = containerStart.width
     closeTargetWidthPx = targetCell.width
     targetAnchorTopLeft = targetCell.topLeft
@@ -728,6 +770,8 @@ class DetailVisitController(
     dragFractionJob = null
   }
 }
+
+private const val MAX_BACKDROP_SCRIM_ALPHA = 0.18f
 
 private fun scaleAndTranslateRect(
   rect: Rect,
