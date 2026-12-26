@@ -84,6 +84,13 @@ android {
         signingConfig = signingConfigs.getByName("release")
       }
     }
+    create("localRelease") {
+      initWith(getByName("release"))
+      signingConfig = signingConfigs.getByName("debug")
+      applicationIdSuffix = ".debug"
+      versionNameSuffix = "-local-release"
+      matchingFallbacks += listOf("release")
+    }
   }
 
   dependenciesInfo {
