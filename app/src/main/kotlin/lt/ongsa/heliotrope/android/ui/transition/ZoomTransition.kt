@@ -59,19 +59,24 @@ fun buildHeroImageRequest(
  * Responsive spring tuned so open/close/snap-back visibly carry 2D finger fling momentum
  * into a smooth parabolic arc (similar to SwiftUI zoomTransition / iOS Photos).
  */
+private val HeroRectVisibilityThreshold = Rect(0.05f, 0.05f, 0.05f, 0.05f)
+
 val HeroOpenSpring: SpringSpec<Rect> = spring(
   dampingRatio = 0.88f,
   stiffness = 430f,
+  visibilityThreshold = HeroRectVisibilityThreshold,
 )
 
 val HeroCloseSpring: SpringSpec<Rect> = spring(
   dampingRatio = 0.86f,
   stiffness = 370f,
+  visibilityThreshold = HeroRectVisibilityThreshold,
 )
 
 val HeroSnapBackSpring: SpringSpec<Rect> = spring(
   dampingRatio = 0.88f,
   stiffness = 430f,
+  visibilityThreshold = HeroRectVisibilityThreshold,
 )
 
 /** Matching scalar springs for full-page stack slide transitions (same feel as hero springs). */
