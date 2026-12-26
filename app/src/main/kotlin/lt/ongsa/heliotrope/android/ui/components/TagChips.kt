@@ -48,12 +48,14 @@ import lt.ongsa.heliotrope.android.ui.theme.tagContainerColor
 fun BooruTagChip(
   tag: TagEntity,
   modifier: Modifier = Modifier,
+  showNamespace: Boolean = true,
   count: Int? = null,
   onClick: (() -> Unit)? = null,
   onRemove: (() -> Unit)? = null,
 ) {
   val accent = tagAccentColor(tag.namespace)
   val container = tagContainerColor(tag.namespace)
+  val label = if (showNamespace) tag.displayText else tag.name
 
   Surface(
     modifier = modifier.then(
@@ -68,7 +70,7 @@ fun BooruTagChip(
       verticalAlignment = Alignment.CenterVertically,
     ) {
       Text(
-        text = tag.displayText,
+        text = label,
         color = accent,
         style = MaterialTheme.typography.labelMedium,
         fontFamily = FontFamily.Monospace,

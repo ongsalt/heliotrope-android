@@ -79,7 +79,7 @@ fun PostMetadataView(
             verticalArrangement = Arrangement.spacedBy(6.dp),
           ) {
             nsTags.sorted().forEach { tag ->
-              BooruTagChip(tag = tag, onClick = { onTagClick(tag) })
+              BooruTagChip(tag = tag, showNamespace = false, onClick = { onTagClick(tag) })
             }
           }
         }
