@@ -1,3 +1,5 @@
+import java.io.StringReader
+import java.util.Properties
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
@@ -5,6 +7,37 @@ plugins {
   alias(libs.plugins.compose.compiler)
   alias(libs.plugins.kotlin.serialization)
 }
+
+val keystorePropertiesText = providers.fileContents(
+  rootProject.layout.projectDirectory.file("keystore.properties"),
+).asText.orNull
+val keystoreProperties = Properties().apply {
+  if (keystorePropertiesText != null) {
+    load(StringReader(keystorePropertiesText))
+  }
+}
+
+fun signingProp(envName: String, propName: String): String? =
+  providers.environmentVariable(envName).orNull?.takeIf { it.isNotBlank() }
+    ?: keystoreProperties.getProperty(propName)?.takeIf { it.isNotBlank() }
+
+val releaseStorePath = signingProp("KEYSTORE_PATH", "storeFile")
+val releaseStorePassword = signingProp("KEYSTORE_PASSWORD", "storePassword")
+val releaseKeyAlias = signingProp("KEY_ALIAS", "keyAlias")
+val releaseKeyPassword = signingProp("KEY_PASSWORD", "keyPassword") ?: releaseStorePassword
+val hasReleaseSigning =
+  releaseStorePath != null && releaseStorePassword != null && releaseKeyAlias != null
+
+val resolvedVersionName =
+  providers.gradleProperty("versionName").orNull?.takeIf { it.isNotBlank() }
+    ?: providers.environmentVariable("VERSION_NAME").orNull?.takeIf { it.isNotBlank() }
+    ?: "0.1.0"
+
+val resolvedVersionCode =
+  (providers.gradleProperty("versionCode").orNull?.takeIf { it.isNotBlank() }
+    ?: providers.environmentVariable("VERSION_CODE").orNull?.takeIf { it.isNotBlank() })
+    ?.toIntOrNull()
+    ?: 1
 
 android {
   namespace = "lt.ongsa.heliotrope.android"
@@ -17,15 +50,45 @@ android {
     applicationId = "lt.ongsa.heliotrope.android"
     minSdk = 35
     targetSdk = 37
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = resolvedVersionCode
+    versionName = resolvedVersionName
+  }
+
+  signingConfigs {
+    if (releaseStorePath != null && releaseStorePassword != null && releaseKeyAlias != null) {
+      create("release") {
+        storeFile = rootProject.file(releaseStorePath)
+        storePassword = releaseStorePassword
+        keyAlias = releaseKeyAlias
+        keyPassword = releaseKeyPassword
+        enableV1Signing = false
+        enableV2Signing = true
+        enableV3Signing = true
+      }
+    }
   }
 
   buildTypes {
-    release {
-      isMinifyEnabled = false
-      proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+    debug {
+      applicationIdSuffix = ".debug"
+      versionNameSuffix = "-debug"
     }
+    release {
+      isMinifyEnabled = true
+      isShrinkResources = true
+      proguardFiles(
+        getDefaultProguardFile("proguard-android-optimize.txt"),
+        "proguard-rules.pro",
+      )
+      if (hasReleaseSigning) {
+        signingConfig = signingConfigs.getByName("release")
+      }
+    }
+  }
+
+  dependenciesInfo {
+    includeInApk = false
+    includeInBundle = false
   }
   compileOptions {
     sourceCompatibility = JavaVersion.VERSION_17

@@ -17,3 +17,9 @@ __pycache__/
 .externalNativeBuild
 .cxx
 local.properties
+
+# Release signing secrets
+keystore.properties
+*.jks
+*.p12
+*.keystore
