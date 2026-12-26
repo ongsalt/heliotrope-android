@@ -28,17 +28,20 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.dp
-import coil3.compose.AsyncImage
-import coil3.request.ImageRequest
 import java.io.File
+import lt.ongsa.heliotrope.android.ui.components.FULLSCREEN_MAX_DIMENSION_PX
+import lt.ongsa.heliotrope.android.ui.components.LocalFileImage
+import lt.ongsa.heliotrope.android.ui.components.LocalHeroImage
 import lt.ongsa.heliotrope.android.ui.transition.LocalDetailVisitController
+import lt.ongsa.heliotrope.android.ui.transition.heroImageCacheKey
 
 @Composable
 fun PostDetailHeroImage(
   sha256: String,
-  imageRequest: ImageRequest?,
+  mediaFile: File?,
   aspectRatio: Float,
   modifier: Modifier = Modifier,
+  loadFullHero: Boolean = true,
 ) {
   val visitController = LocalDetailVisitController.current
 
@@ -54,11 +57,13 @@ fun PostDetailHeroImage(
       },
     contentAlignment = Alignment.Center,
   ) {
-    if (imageRequest != null) {
-      AsyncImage(
-        model = imageRequest,
+    if (mediaFile != null) {
+      LocalHeroImage(
+        sha256 = sha256,
+        mediaFile = mediaFile,
         contentDescription = null,
         contentScale = ContentScale.Crop,
+        loadFullHero = loadFullHero,
         modifier = Modifier.fillMaxSize(),
       )
     }
@@ -69,6 +74,7 @@ fun PostDetailHeroImage(
 fun FullscreenZoomableImage(
   file: File,
   onExit: () -> Unit,
+  sha256: String? = null,
 ) {
   var scale by remember { mutableFloatStateOf(1f) }
   var offset by remember { mutableStateOf(Offset.Zero) }
@@ -97,10 +103,12 @@ fun FullscreenZoomableImage(
         )
       },
   ) {
-    AsyncImage(
-      model = file,
+    LocalFileImage(
+      file = file,
+      maxDimensionPx = FULLSCREEN_MAX_DIMENSION_PX,
       contentDescription = null,
       contentScale = ContentScale.Fit,
+      placeholderKey = sha256?.let(::heroImageCacheKey),
       modifier = Modifier
         .fillMaxSize()
         .graphicsLayer(

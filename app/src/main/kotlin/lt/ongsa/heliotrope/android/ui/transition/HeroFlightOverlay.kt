@@ -3,18 +3,16 @@ package lt.ongsa.heliotrope.android.ui.transition
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Constraints
-import coil3.compose.AsyncImage
 import java.io.File
 import kotlin.math.roundToInt
+import lt.ongsa.heliotrope.android.ui.components.LocalHeroImage
 
 /**
  * Per-visit hero flight layer rendered directly inside its owning visit's outer clipped card
@@ -59,14 +57,9 @@ private fun HeroFlightCard(
   mediaFile: File,
   readRect: () -> Rect?,
 ) {
-  val context = LocalContext.current
-  val request = remember(mediaFile, sha256) {
-    buildHeroImageRequest(context, mediaFile, sha256)
-  }
-
   // Report the parent viewport size so Compose never clamps & auto-centers oversized heroes
   // (e.g. tall portrait images taller than a split-screen window), while measuring the inner
-  // AsyncImage at exact unclipped `Constraints.fixed(w, h)`!
+  // image at exact unclipped `Constraints.fixed(w, h)`!
   Box(
     modifier = Modifier.layout { measurable, constraints ->
       val rect = readRect()
@@ -80,8 +73,9 @@ private fun HeroFlightCard(
       }
     },
   ) {
-    AsyncImage(
-      model = request,
+    LocalHeroImage(
+      sha256 = sha256,
+      mediaFile = mediaFile,
       contentDescription = null,
       contentScale = ContentScale.Crop,
       modifier = Modifier.fillMaxSize(),

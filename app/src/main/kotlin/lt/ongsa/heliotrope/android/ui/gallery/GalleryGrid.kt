@@ -5,6 +5,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
@@ -35,15 +36,13 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import coil3.compose.AsyncImage
 import lt.ongsa.heliotrope.android.data.repository.VaultRepository
 import lt.ongsa.heliotrope.android.domain.model.PostSummary
+import lt.ongsa.heliotrope.android.ui.components.LocalThumbnailImage
 import lt.ongsa.heliotrope.android.ui.transition.LocalGalleryCellRegistry
-import lt.ongsa.heliotrope.android.ui.transition.buildThumbnailImageRequest
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -60,7 +59,6 @@ fun GalleryGrid(
   onToggleSelection: (PostSummary) -> Unit = {},
   onLongPressPost: (PostSummary) -> Unit = {},
 ) {
-  val context = LocalContext.current
   val haptic = LocalHapticFeedback.current
   val cellRegistry = LocalGalleryCellRegistry.current
 
@@ -68,7 +66,7 @@ fun GalleryGrid(
     columns = GridCells.Adaptive(minSize = minColumnWidth),
     state = gridState,
     modifier = modifier.fillMaxSize(),
-    contentPadding = PaddingValues(start = 2.dp, end = 2.dp, top = 2.dp, bottom = bottomContentPadding),
+    contentPadding = PaddingValues(top = 2.dp, bottom = bottomContentPadding),
     horizontalArrangement = Arrangement.spacedBy(2.dp),
     verticalArrangement = Arrangement.spacedBy(2.dp),
   ) {
@@ -76,12 +74,7 @@ fun GalleryGrid(
       val file = remember(post.sha256, post.extension) {
         repository.mediaFileFor(post.sha256, post.extension)
       }
-      val request = remember(file, post.sha256) {
-        buildThumbnailImageRequest(context, file, post.sha256)
-      }
       val isSelected = selectionMode && post.sha256 in selectedShas
-      val insetDp by animateDpAsState(targetValue = if (isSelected) 6.dp else 0.dp, label = "cellInset")
-      val cornerDp by animateDpAsState(targetValue = if (isSelected) 10.dp else 0.dp, label = "cellCorner")
 
       Box(
         modifier = Modifier
@@ -97,7 +90,12 @@ fun GalleryGrid(
               MaterialTheme.colorScheme.surfaceVariant
             },
           )
+          // No platform RippleDrawable on thumbnail cells: an active RenderNodeAnimator triggers
+          // RenderThread's early mFrameCallbackTask (~0.5-1.8ms), pre-empting Frame 1 of the hero
+          // open animation and dropping it with "Frame skipped: AlreadyDrawn".
           .combinedClickable(
+            interactionSource = remember { MutableInteractionSource() },
+            indication = null,
             onClick = {
               if (selectionMode) {
                 onToggleSelection(post)
@@ -115,12 +113,11 @@ fun GalleryGrid(
             },
           ),
       ) {
-        val imageShape = RoundedCornerShape(cornerDp)
-        AsyncImage(
-          model = request,
-          contentDescription = null,
-          contentScale = ContentScale.Crop,
-          modifier = Modifier
+        val imageMod = if (selectionMode) {
+          val insetDp by animateDpAsState(targetValue = if (isSelected) 6.dp else 0.dp, label = "cellInset")
+          val cornerDp by animateDpAsState(targetValue = if (isSelected) 10.dp else 0.dp, label = "cellCorner")
+          val imageShape = RoundedCornerShape(cornerDp)
+          Modifier
             .fillMaxSize()
             .padding(insetDp)
             .clip(imageShape)
@@ -131,9 +128,17 @@ fun GalleryGrid(
                 Modifier
               },
             )
-            .graphicsLayer {
-              alpha = if (cellRegistry?.shouldHideGalleryCell(post.sha256) == true) 0f else 1f
-            },
+        } else {
+          Modifier.fillMaxSize()
+        }
+        LocalThumbnailImage(
+          sha256 = post.sha256,
+          mediaFile = file,
+          contentDescription = null,
+          contentScale = ContentScale.Crop,
+          modifier = imageMod.graphicsLayer {
+            alpha = if (cellRegistry?.shouldHideGalleryCell(post.sha256) == true) 0f else 1f
+          },
         )
 
         if (selectionMode) {

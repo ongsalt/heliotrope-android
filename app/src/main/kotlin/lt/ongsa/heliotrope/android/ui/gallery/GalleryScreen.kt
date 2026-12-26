@@ -65,6 +65,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontFamily
@@ -88,6 +89,8 @@ private enum class BatchDialogType {
   Delete,
 }
 
+private class FocusFlag(var isFocused: Boolean = false)
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun GalleryScreen(
@@ -99,7 +102,7 @@ fun GalleryScreen(
   onOpenTags: () -> Unit,
   onOpenVaultSettings: () -> Unit,
   gridState: LazyGridState = rememberLazyGridState(),
-  isTopLayer: Boolean = true,
+  allowSelectionBack: Boolean = true,
   onSelectionModeChanged: (Boolean) -> Unit = {},
   onBack: (() -> Unit)? = null,
 ) {
@@ -107,9 +110,11 @@ fun GalleryScreen(
   val focusManager = LocalFocusManager.current
   val keyboardController = LocalSoftwareKeyboardController.current
   val snackbarHostState = remember { SnackbarHostState() }
+  val searchFocus = remember { FocusFlag() }
   val revision by repository.revision.collectAsState()
 
   fun dismissKeyboard() {
+    if (!searchFocus.isFocused) return
     focusManager.clearFocus(force = true)
     keyboardController?.hide()
   }
@@ -135,7 +140,7 @@ fun GalleryScreen(
     updateSelection(emptySet())
   }
 
-  BackHandler(enabled = isTopLayer && isSelectionMode) {
+  BackHandler(enabled = allowSelectionBack && isSelectionMode) {
     clearSelection()
   }
 
@@ -388,7 +393,8 @@ fun GalleryScreen(
           },
           modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 4.dp),
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .onFocusChanged { searchFocus.isFocused = it.isFocused },
           singleLine = true,
           placeholder = {
             Text(

@@ -75,7 +75,6 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import coil3.imageLoader
 import java.io.File
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.abs
@@ -91,13 +90,12 @@ import lt.ongsa.heliotrope.android.domain.model.TagEntity
 import lt.ongsa.heliotrope.android.domain.model.TagWithCount
 import lt.ongsa.heliotrope.android.domain.util.normalizeUrl
 import lt.ongsa.heliotrope.android.domain.util.parseTagInputs
+import lt.ongsa.heliotrope.android.ui.components.LocalVaultImageCache
 import lt.ongsa.heliotrope.android.ui.components.shareVaultImage
 import lt.ongsa.heliotrope.android.ui.transition.LocalDetailVisitController
 import lt.ongsa.heliotrope.android.ui.transition.ScreenCornerRadiiPx
 import lt.ongsa.heliotrope.android.ui.transition.VisitHeroOverlay
 import lt.ongsa.heliotrope.android.ui.transition.VisitPhase
-import lt.ongsa.heliotrope.android.ui.transition.buildHeroImageRequest
-import lt.ongsa.heliotrope.android.ui.transition.buildThumbnailImageRequest
 
 /**
  * Multi-post pager detail view backed by the active Gallery query results.
@@ -122,6 +120,7 @@ fun PostDetailPagerScreen(
 ) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
+  val imageCache = LocalVaultImageCache.current
   val visitController = LocalDetailVisitController.current
   val revision by repository.revision.collectAsState()
 
@@ -139,21 +138,21 @@ fun PostDetailPagerScreen(
   val latestOnPageChanged by rememberUpdatedState(onCurrentPageChanged)
 
   var editingSha by remember { mutableStateOf<String?>(null) }
-  var fullscreenFile by remember { mutableStateOf<File?>(null) }
+  var fullscreenTarget by remember { mutableStateOf<Pair<String, File>?>(null) }
   var deleteTargetSha by remember { mutableStateOf<String?>(null) }
 
   fun setEditing(sha: String?) {
     editingSha = sha
-    onSubModeChanged(sha != null || fullscreenFile != null)
+    onSubModeChanged(sha != null || fullscreenTarget != null)
   }
 
-  fun setFullscreen(file: File?) {
-    fullscreenFile = file
-    onSubModeChanged(editingSha != null || file != null)
+  fun setFullscreen(target: Pair<String, File>?) {
+    fullscreenTarget = target
+    onSubModeChanged(editingSha != null || target != null)
   }
 
   val isEditing = editingSha != null
-  val isFullscreen = fullscreenFile != null
+  val isFullscreen = fullscreenTarget != null
   val isVisitInteractive = visitController?.isInteractive ?: true
 
   // Shared in-memory detail cache invalidated when repository revision advances, avoiding duplicate
@@ -226,9 +225,9 @@ fun PostDetailPagerScreen(
       }
   }
 
-  // Proactively warm Coil memory cache (1600px hero) and in-memory detailCache for N±1 and N±2
-  // ONLY while idle (settled + Resting). Uses collectLatest so starting another swipe cancels
-  // remaining prefetch work immediately.
+  // Proactively warm RAM hero cache (1600px) and in-memory detailCache for N±1 and N±2
+  // sequentially ONLY while idle (settled + Resting). Uses collectLatest so starting another
+  // swipe cancels remaining prefetch work immediately without flooding CPU cores.
   LaunchedEffect(pagerState, revision, visitController) {
     snapshotFlow {
       val isIdle = !pagerState.isScrollInProgress &&
@@ -239,14 +238,13 @@ fun PostDetailPagerScreen(
       .collectLatest { settledPage ->
         if (settledPage < 0) return@collectLatest
         val currentPosts = latestPosts
-        val imageLoader = context.imageLoader
         for (delta in intArrayOf(1, -1, 2, -2)) {
           val neighbor = currentPosts.getOrNull(settledPage + delta) ?: continue
-          mediaFileForSummary(neighbor)?.let { file ->
-            imageLoader.enqueue(buildHeroImageRequest(context, file, neighbor.sha256))
-          }
           if (detailCache[neighbor.sha256] == null) {
             repository.getPostDetail(neighbor.sha256)?.let { detailCache[neighbor.sha256] = it }
+          }
+          mediaFileForSummary(neighbor)?.let { file ->
+            imageCache.prefetchHero(neighbor.sha256, file)
           }
         }
       }
@@ -317,9 +315,13 @@ fun PostDetailPagerScreen(
   BackHandler(enabled = isTopLayer && isVisitInteractive && isEditing) { setEditing(null) }
   BackHandler(enabled = isTopLayer && isVisitInteractive && isFullscreen) { setFullscreen(null) }
 
-  val currentFullscreenFile = fullscreenFile
-  if (currentFullscreenFile != null) {
-    FullscreenZoomableImage(file = currentFullscreenFile, onExit = { setFullscreen(null) })
+  val currentFullscreen = fullscreenTarget
+  if (currentFullscreen != null) {
+    FullscreenZoomableImage(
+      file = currentFullscreen.second,
+      sha256 = currentFullscreen.first,
+      onExit = { setFullscreen(null) },
+    )
     return
   }
 
@@ -335,6 +337,7 @@ fun PostDetailPagerScreen(
             deleteTargetSha = null
             scope.launch {
               repository.deletePost(pendingDeleteSha)
+              imageCache.evictPost(pendingDeleteSha)
               val remaining = posts.filterNot { it.sha256 == pendingDeleteSha }
               if (remaining.isEmpty()) {
                 onBack()
@@ -416,7 +419,7 @@ fun PostDetailPagerScreen(
                   pagerState.currentPageOffsetFraction == 0f &&
                   hypot(dx, dy) < touchSlop
               if (isCleanTap) {
-                mediaFileForSummary(currentSummary)?.let { setFullscreen(it) }
+                mediaFileForSummary(currentSummary)?.let { setFullscreen(currentSummary.sha256 to it) }
               }
             }
             break
@@ -561,7 +564,7 @@ fun PostDetailPagerScreen(
             onFullscreenClick = {
               if (!isVisitInteractive) return@PostDetailTopBar
               posts.getOrNull(pagerState.currentPage)?.let { summary ->
-                mediaFileForSummary(summary)?.let { setFullscreen(it) }
+                mediaFileForSummary(summary)?.let { setFullscreen(summary.sha256 to it) }
               }
             },
             onShareClick = { detail ->
@@ -675,7 +678,7 @@ fun PostDetailPagerScreen(
   }
 }
 
-private class RoundedRectClipShape(
+private data class RoundedRectClipShape(
   private val rect: Rect,
   private val corners: ScreenCornerRadiiPx,
 ) : Shape {
@@ -812,7 +815,6 @@ private fun PostDetailPageBody(
   onCancelEdit: () -> Unit,
   onSaveEdit: (PostDetail) -> Unit,
 ) {
-  val context = LocalContext.current
   val visitController = LocalDetailVisitController.current
   val scrollState = rememberScrollState()
 
@@ -867,15 +869,6 @@ private fun PostDetailPageBody(
   val mediaFile = remember(summary.sha256, effectiveExt) {
     if (effectiveExt.isNotEmpty()) repository.mediaFileFor(summary.sha256, effectiveExt) else null
   }
-  val heroImageRequest = remember(mediaFile, summary.sha256, hydrated) {
-    mediaFile?.let { file ->
-      if (hydrated) {
-        buildHeroImageRequest(context, file, summary.sha256)
-      } else {
-        buildThumbnailImageRequest(context, file, summary.sha256)
-      }
-    }
-  }
 
   Column(
     modifier = Modifier
@@ -885,8 +878,9 @@ private fun PostDetailPageBody(
   ) {
     PostDetailHeroImage(
       sha256 = summary.sha256,
-      imageRequest = heroImageRequest,
+      mediaFile = mediaFile,
       aspectRatio = heroAspectRatio,
+      loadFullHero = hydrated,
     )
 
     val current = post

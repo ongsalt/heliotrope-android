@@ -1,10 +1,7 @@
 package lt.ongsa.heliotrope.android
 
 import android.app.Application
-import android.content.Context
-import coil3.ImageLoader
-import coil3.SingletonImageLoader
-import coil3.memory.MemoryCache
+import android.content.ComponentCallbacks2
 import java.io.File
 import lt.ongsa.heliotrope.android.data.index.SqliteVaultIndex
 import lt.ongsa.heliotrope.android.data.oplog.OpLogStore
@@ -16,13 +13,15 @@ import lt.ongsa.heliotrope.android.data.storage.SafPortabilityBridge
 import lt.ongsa.heliotrope.android.data.storage.ThumbnailDiskCache
 import lt.ongsa.heliotrope.android.data.storage.ThumbnailStore
 import lt.ongsa.heliotrope.android.data.storage.VaultPortability
-import lt.ongsa.heliotrope.android.data.storage.VaultThumbnailFetcher
-import lt.ongsa.heliotrope.android.data.storage.VaultThumbnailKeyer
+import lt.ongsa.heliotrope.android.ui.components.VaultImageCache
+import lt.ongsa.heliotrope.android.ui.components.defaultImageMemoryCacheKb
 
-class HeliotropeApp : Application(), SingletonImageLoader.Factory {
+class HeliotropeApp : Application() {
   lateinit var vaultRoot: File
     private set
   lateinit var thumbnailStore: ThumbnailStore
+    private set
+  lateinit var imageCache: VaultImageCache
     private set
   lateinit var vaultRepository: VaultRepository
     private set
@@ -35,6 +34,10 @@ class HeliotropeApp : Application(), SingletonImageLoader.Factory {
     super.onCreate()
     vaultRoot = File(filesDir, "vault")
     thumbnailStore = ThumbnailDiskCache(File(cacheDir, "thumbnails"))
+    imageCache = VaultImageCache(
+      thumbnailStore = thumbnailStore,
+      maxMemoryKb = defaultImageMemoryCacheKb(this),
+    )
     val opLogStore = OpLogStore(vaultRoot)
     val blobStore = BlobStore(opLogStore.mediaDir)
     val sqliteIndex = SqliteVaultIndex(this)
@@ -45,16 +48,12 @@ class HeliotropeApp : Application(), SingletonImageLoader.Factory {
     sourceExtractors = defaultSourceExtractorRegistry()
   }
 
-  override fun newImageLoader(context: Context): ImageLoader =
-    ImageLoader.Builder(context)
-      .memoryCache {
-        MemoryCache.Builder()
-          .maxSizePercent(context, 0.25)
-          .build()
-      }
-      .components {
-        add(VaultThumbnailKeyer())
-        add(VaultThumbnailFetcher.Factory(thumbnailStore))
-      }
-      .build()
+  override fun onTrimMemory(level: Int) {
+    super.onTrimMemory(level)
+    if (!::imageCache.isInitialized) return
+    when {
+      level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND -> imageCache.evictAll()
+      level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> imageCache.trimToHalf()
+    }
+  }
 }

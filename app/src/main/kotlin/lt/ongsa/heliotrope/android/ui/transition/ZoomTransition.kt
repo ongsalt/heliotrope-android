@@ -1,59 +1,12 @@
 package lt.ongsa.heliotrope.android.ui.transition
 
-import android.content.Context
 import androidx.compose.animation.core.SpringSpec
 import androidx.compose.animation.core.spring
 import androidx.compose.ui.geometry.Rect
-import coil3.request.ImageRequest
-import coil3.request.crossfade
-import coil3.size.Scale
-import coil3.size.Size
-import java.io.File
-import kotlin.math.abs
-import lt.ongsa.heliotrope.android.data.storage.VaultThumbnailKey
 
 fun thumbnailCacheKey(sha256: String): String = "heliotrope_thumb_$sha256"
 
 fun heroImageCacheKey(sha256: String): String = "heliotrope_hero_$sha256"
-
-/**
- * Shared Coil [ImageRequest] for Gallery thumbnails backed by [VaultThumbnailFetcher] and the
- * persistent WebP thumbnail disk cache.
- *
- * Uses `Size.ORIGINAL` because the cached `.webp` is already pre-scaled to 512px short-side
- * (retaining full uncropped aspect ratio), avoiding redundant Coil rescaling while giving
- * [HeroFlightOverlay] an instant memory-cache placeholder with zero crop mismatch.
- */
-fun buildThumbnailImageRequest(
-  context: Context,
-  mediaFile: File,
-  sha256: String,
-): ImageRequest = ImageRequest.Builder(context)
-  .data(VaultThumbnailKey(sha256 = sha256, mediaFile = mediaFile))
-  .memoryCacheKey(thumbnailCacheKey(sha256))
-  .size(Size.ORIGINAL)
-  .crossfade(false)
-  .build()
-
-/**
- * Shared Coil [ImageRequest] used by BOTH [HeroFlightOverlay] and [PostDetailHeroImage].
- *
- * Pinning a fixed decode size (`1600x1600` FIT) + explicit `memoryCacheKey` + `crossfade(false)`
- * prevents Coil from re-decoding as the overlay remeasures its bounds and guarantees a zero-flash,
- * synchronous memory-cache hit on every overlay <-> detail handoff.
- */
-fun buildHeroImageRequest(
-  context: Context,
-  mediaFile: File,
-  sha256: String,
-): ImageRequest = ImageRequest.Builder(context)
-  .data(mediaFile)
-  .memoryCacheKey(heroImageCacheKey(sha256))
-  .placeholderMemoryCacheKey(thumbnailCacheKey(sha256))
-  .size(Size(1600, 1600))
-  .scale(Scale.FIT)
-  .crossfade(false)
-  .build()
 
 /**
  * Responsive spring tuned so open/close/snap-back visibly carry 2D finger fling momentum

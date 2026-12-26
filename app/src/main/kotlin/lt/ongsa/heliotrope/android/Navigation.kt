@@ -25,6 +25,7 @@ import kotlinx.coroutines.launch
 import lt.ongsa.heliotrope.android.domain.model.PostSummary
 import lt.ongsa.heliotrope.android.domain.model.SearchFilter
 import lt.ongsa.heliotrope.android.domain.model.TagEntity
+import lt.ongsa.heliotrope.android.ui.components.LocalVaultImageCache
 import lt.ongsa.heliotrope.android.ui.detail.PostDetailPagerScreen
 import lt.ongsa.heliotrope.android.ui.detail.PostDetailScreen
 import lt.ongsa.heliotrope.android.ui.gallery.GalleryScreen
@@ -127,7 +128,8 @@ fun MainNavigation(
   // Synchronous Back & gesture owner: highest non-closing layer in stack (zero LaunchedEffect lag).
   val topActiveLayerId = stack.lastOrNull { !it.isClosing }?.id
 
-  Box(modifier = Modifier.fillMaxSize()) {
+  CompositionLocalProvider(LocalVaultImageCache provides app.imageCache) {
+    Box(modifier = Modifier.fillMaxSize()) {
     stack.forEachIndexed { index, entry ->
       val isTopActiveLayer = entry.id == topActiveLayerId
       key(entry.id) {
@@ -253,6 +255,7 @@ fun MainNavigation(
       }
     }
   }
+  }
 }
 
 /**
@@ -328,7 +331,8 @@ private fun GalleryLayerHost(
         activeFilters = activeFilters,
         onActiveFiltersChange = { activeFilters = it },
         gridState = gridState,
-        isTopLayer = isTopLayer && topInteractiveVisitId == null,
+        // Only flips when selection mode is active so clicking/closing a post never recomposes GalleryScreen.
+        allowSelectionBack = isTopLayer && hasGallerySelection && topInteractiveVisitId == null,
         onSelectionModeChanged = { inSelectMode ->
           hasGallerySelection = inSelectMode
           syncHasInteractiveChild()

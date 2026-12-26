@@ -2,14 +2,6 @@ package lt.ongsa.heliotrope.android.data.storage
 
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
-import coil3.ImageLoader
-import coil3.decode.DataSource
-import coil3.decode.ImageSource
-import coil3.fetch.FetchResult
-import coil3.fetch.Fetcher
-import coil3.fetch.SourceFetchResult
-import coil3.key.Keyer
-import coil3.request.Options
 import java.io.File
 import java.io.FileOutputStream
 import kotlin.math.max
@@ -23,9 +15,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import lt.ongsa.heliotrope.android.domain.util.ImageDimensions
-import lt.ongsa.heliotrope.android.ui.transition.thumbnailCacheKey
-import okio.FileSystem
-import okio.Path.Companion.toOkioPath
 
 const val DEFAULT_THUMB_SHORT_SIDE_PX = 512
 const val DEFAULT_THUMB_MAX_LONG_SIDE_PX = 1024
@@ -270,49 +259,5 @@ class ThumbnailDiskCache(
       }
     }
     ThumbnailCacheStats(fileCount = count, totalBytes = bytes)
-  }
-}
-
-/** Coil 3 model key representing a vault thumbnail backed by [ThumbnailStore]. */
-data class VaultThumbnailKey(
-  val sha256: String,
-  val mediaFile: File,
-)
-
-class VaultThumbnailKeyer : Keyer<VaultThumbnailKey> {
-  override fun key(data: VaultThumbnailKey, options: Options): String =
-    thumbnailCacheKey(data.sha256)
-}
-
-class VaultThumbnailFetcher(
-  private val data: VaultThumbnailKey,
-  private val thumbnailStore: ThumbnailStore,
-) : Fetcher {
-  override suspend fun fetch(): FetchResult {
-    val thumbFile = thumbnailStore.getOrCreate(data.sha256, data.mediaFile)
-    return if (thumbFile != null) {
-      SourceFetchResult(
-        source = ImageSource(file = thumbFile.toOkioPath(), fileSystem = FileSystem.SYSTEM),
-        mimeType = "image/webp",
-        dataSource = DataSource.DISK,
-      )
-    } else {
-      // Graceful fallback to original vault file if thumbnail encoding fails for any format.
-      SourceFetchResult(
-        source = ImageSource(file = data.mediaFile.toOkioPath(), fileSystem = FileSystem.SYSTEM),
-        mimeType = null,
-        dataSource = DataSource.DISK,
-      )
-    }
-  }
-
-  class Factory(
-    private val thumbnailStore: ThumbnailStore,
-  ) : Fetcher.Factory<VaultThumbnailKey> {
-    override fun create(
-      data: VaultThumbnailKey,
-      options: Options,
-      imageLoader: ImageLoader,
-    ): Fetcher = VaultThumbnailFetcher(data, thumbnailStore)
   }
 }

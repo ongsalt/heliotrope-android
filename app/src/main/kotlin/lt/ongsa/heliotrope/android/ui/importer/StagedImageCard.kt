@@ -29,7 +29,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil3.compose.AsyncImage
+import lt.ongsa.heliotrope.android.ui.components.LocalFileImage
 import lt.ongsa.heliotrope.android.ui.components.formatByteSize
 import lt.ongsa.heliotrope.android.ui.theme.TagMetaColor
 
@@ -57,8 +57,9 @@ fun StagedImageCard(
           .height(156.dp)
           .background(Color.Black),
       ) {
-        AsyncImage(
-          model = image.localFile,
+        LocalFileImage(
+          file = image.localFile,
+          maxDimensionPx = 512,
           contentDescription = image.originalFilename,
           contentScale = ContentScale.Crop,
           modifier = Modifier.fillMaxSize(),

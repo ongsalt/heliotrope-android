@@ -56,6 +56,7 @@ import lt.ongsa.heliotrope.android.data.storage.SafPortabilityBridge
 import lt.ongsa.heliotrope.android.data.storage.ThumbnailCacheStats
 import lt.ongsa.heliotrope.android.data.storage.ThumbnailStore
 import lt.ongsa.heliotrope.android.domain.model.VaultStats
+import lt.ongsa.heliotrope.android.ui.components.LocalVaultImageCache
 import lt.ongsa.heliotrope.android.ui.components.formatByteSize
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -68,6 +69,7 @@ fun VaultSettingsScreen(
   onBack: () -> Unit,
 ) {
   val scope = rememberCoroutineScope()
+  val imageCache = LocalVaultImageCache.current
   val revision by repository.revision.collectAsState()
   var stats by remember { mutableStateOf<VaultStats?>(null) }
   var thumbStats by remember { mutableStateOf<ThumbnailCacheStats?>(null) }
@@ -311,6 +313,7 @@ fun VaultSettingsScreen(
           onClick = {
             runJob("Clearing thumbnail cache") {
               val cleared = thumbnailStore.clearAll()
+              imageCache.evictAll()
               "Cleared $cleared cached thumbnail(s). Thumbnails will regenerate automatically on demand."
             }
           },

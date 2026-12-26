@@ -143,8 +143,7 @@ dependencies {
   implementation(libs.androidx.compose.material.icons.extended)
   debugImplementation(libs.androidx.compose.ui.tooling)
 
-  // Images & Serialization
-  implementation(libs.coil.compose)
+  // Serialization
   implementation(libs.kotlinx.serialization.json)
 
   // Local tests
