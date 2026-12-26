@@ -26,7 +26,7 @@ import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import lt.ongsa.heliotrope.android.data.repository.VaultRepository
 import lt.ongsa.heliotrope.android.domain.model.PostSummary
-import lt.ongsa.heliotrope.android.ui.transition.LocalHeroTransitionController
+import lt.ongsa.heliotrope.android.ui.transition.LocalGalleryCellRegistry
 import lt.ongsa.heliotrope.android.ui.transition.buildThumbnailImageRequest
 
 @Composable
@@ -40,7 +40,7 @@ fun GalleryGrid(
   bottomContentPadding: Dp = 88.dp,
 ) {
   val context = LocalContext.current
-  val heroController = LocalHeroTransitionController.current
+  val cellRegistry = LocalGalleryCellRegistry.current
 
   LazyVerticalGrid(
     columns = GridCells.Adaptive(minSize = minColumnWidth),
@@ -62,7 +62,7 @@ fun GalleryGrid(
           .fillMaxWidth()
           .aspectRatio(1f)
           .onGloballyPositioned { coords ->
-            heroController?.registerCellBounds(post.sha256, coords)
+            cellRegistry?.registerCellBounds(post.sha256, coords)
           }
           .background(MaterialTheme.colorScheme.surfaceVariant)
           .clickable { onOpenPost(index, post) },
@@ -74,7 +74,7 @@ fun GalleryGrid(
           modifier = Modifier
             .fillMaxSize()
             .graphicsLayer {
-              alpha = if (heroController?.shouldHideGalleryCell(post.sha256) == true) 0f else 1f
+              alpha = if (cellRegistry?.shouldHideGalleryCell(post.sha256) == true) 0f else 1f
             },
         )
       }

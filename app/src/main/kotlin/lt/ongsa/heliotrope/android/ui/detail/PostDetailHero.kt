@@ -31,7 +31,7 @@ import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import java.io.File
-import lt.ongsa.heliotrope.android.ui.transition.LocalHeroTransitionController
+import lt.ongsa.heliotrope.android.ui.transition.LocalDetailVisitController
 
 @Composable
 fun PostDetailHeroImage(
@@ -40,17 +40,17 @@ fun PostDetailHeroImage(
   aspectRatio: Float,
   modifier: Modifier = Modifier,
 ) {
-  val heroController = LocalHeroTransitionController.current
+  val visitController = LocalDetailVisitController.current
 
   Box(
     modifier = modifier
       .fillMaxWidth()
       .aspectRatio(aspectRatio)
       .onGloballyPositioned { coords ->
-        heroController?.registerDetailHeroBounds(sha256, coords)
+        visitController?.registerDetailHeroBounds(sha256, coords)
       }
       .graphicsLayer {
-        alpha = if (heroController?.shouldHideDetailHero(sha256) == true) 0f else 1f
+        alpha = if (visitController?.shouldHideDetailHero(sha256) == true) 0f else 1f
       },
     contentAlignment = Alignment.Center,
   ) {

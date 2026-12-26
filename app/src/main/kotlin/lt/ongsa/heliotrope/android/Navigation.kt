@@ -3,7 +3,6 @@ package lt.ongsa.heliotrope.android
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -16,8 +15,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.launch
 import lt.ongsa.heliotrope.android.domain.model.PostSummary
@@ -29,19 +30,23 @@ import lt.ongsa.heliotrope.android.ui.gallery.GalleryScreen
 import lt.ongsa.heliotrope.android.ui.importer.ImportScreen
 import lt.ongsa.heliotrope.android.ui.importer.IncomingSharePayload
 import lt.ongsa.heliotrope.android.ui.tags.TagsScreen
-import lt.ongsa.heliotrope.android.ui.transition.HeroFlightOverlay
-import lt.ongsa.heliotrope.android.ui.transition.LocalHeroTransitionController
+import lt.ongsa.heliotrope.android.ui.transition.DetailVisitController
+import lt.ongsa.heliotrope.android.ui.transition.GalleryCellRegistry
+import lt.ongsa.heliotrope.android.ui.transition.LocalDetailVisitController
+import lt.ongsa.heliotrope.android.ui.transition.LocalGalleryCellRegistry
 import lt.ongsa.heliotrope.android.ui.transition.PushLayerContainer
-import lt.ongsa.heliotrope.android.ui.transition.rememberHeroTransitionController
+import lt.ongsa.heliotrope.android.ui.transition.ScreenCornerRadiiPx
+import lt.ongsa.heliotrope.android.ui.transition.rememberScreenCornerRadiiPx
 import lt.ongsa.heliotrope.android.ui.vault.VaultSettingsScreen
 
 private val layerIdGenerator = AtomicLong(1L)
 private fun nextLayerId(): Long = layerIdGenerator.getAndIncrement()
 
-private data class DetailSession(
+private data class DetailVisitEntry(
+  val id: Long,
   val posts: List<PostSummary>,
   val initialIndex: Int,
-  val visitId: Long = nextLayerId(),
+  val controller: DetailVisitController,
 )
 
 private sealed interface NavLayer {
@@ -223,10 +228,10 @@ fun MainNavigation(
 }
 
 /**
- * Self-contained Gallery + PostDetail zoom host.
- * Each pushed Gallery search layer gets its own filters, scroll state, open PostDetail, and
- * [HeroTransitionController] — so clicking a tag inside PostDetail pushes a fresh search layer on
- * top while preserving the exact PostDetail image (and its parent Gallery cell bounds) underneath!
+ * Self-contained Gallery + multi-inflight `PostDetail` zoom host.
+ * Each opened post becomes its own [DetailVisitEntry] in [detailVisits] ordered oldest -> newest,
+ * so closing visits continue shrinking smoothly underneath while newly opened visits (both their
+ * opaque detail page AND hero image) render cleanly above them with strictly higher z-index.
  */
 @Composable
 private fun GalleryLayerHost(
@@ -240,15 +245,25 @@ private fun GalleryLayerHost(
   onOpenTags: () -> Unit,
   onOpenVaultSettings: () -> Unit,
 ) {
-  val heroController = rememberHeroTransitionController()
+  val cellRegistry = remember { GalleryCellRegistry() }
+  val screenCorners = rememberScreenCornerRadiiPx()
+  cellRegistry.screenCorners = screenCorners
+
+  val detailVisits = remember { mutableStateListOf<DetailVisitEntry>() }
   val gridState = rememberLazyGridState()
   val scope = rememberCoroutineScope()
+  val density = LocalDensity.current
+  val dismissThresholdPx = with(density) { 220.dp.toPx() }
+  val edgeGuardPx = with(density) { 28.dp.toPx() }
+  val minDragCornerPx = with(density) { 28.dp.toPx() }
+  val maxVelocityPxPerSec = with(density) { 2800.dp.toPx() }
+
   val revision by app.vaultRepository.revision.collectAsState()
   var activeFilters by remember { mutableStateOf(initialFilters) }
-  var activeDetail by remember { mutableStateOf<DetailSession?>(null) }
 
-  LaunchedEffect(activeDetail != null) {
-    onDetailOpenChanged(activeDetail != null)
+  val topInteractiveVisitId = detailVisits.lastOrNull { it.controller.isInteractive }?.id
+  LaunchedEffect(topInteractiveVisitId != null) {
+    onDetailOpenChanged(topInteractiveVisitId != null)
   }
 
   // Keep active tag filter chips fresh whenever a tag is renamed, re-namespaced, or deleted.
@@ -263,14 +278,18 @@ private fun GalleryLayerHost(
     }
   }
 
-  val bgColor = MaterialTheme.colorScheme.background
+  fun removeVisit(visit: DetailVisitEntry) {
+    visit.controller.cancelAll()
+    detailVisits.removeAll { it.id == visit.id }
+    cellRegistry.activeVisits.remove(visit.controller)
+  }
 
-  CompositionLocalProvider(LocalHeroTransitionController provides heroController) {
+  CompositionLocalProvider(LocalGalleryCellRegistry provides cellRegistry) {
     Box(
       modifier = Modifier
         .fillMaxSize()
         .onGloballyPositioned { coords ->
-          heroController.rootCoords = coords
+          cellRegistry.rootCoords = coords
         },
     ) {
       GalleryScreen(
@@ -281,15 +300,46 @@ private fun GalleryLayerHost(
         onOpenPost = { queryPosts, initialIndex ->
           val post = queryPosts.getOrNull(initialIndex) ?: return@GalleryScreen
           val mediaFile = app.vaultRepository.mediaFileFor(post.sha256, post.extension)
-          heroController.openPost(
-            sha256 = post.sha256,
-            mediaFile = mediaFile,
-            onPushRoute = {
-              activeDetail = DetailSession(
-                posts = queryPosts,
-                initialIndex = initialIndex,
-              )
-            },
+
+          // Catch an in-flight closing visit for the SAME post mid-air with its exact rect & velocity!
+          val existingClosing = detailVisits.lastOrNull {
+            !it.controller.isInteractive && it.controller.activeSha == post.sha256
+          }
+          val startHeroRect = existingClosing?.controller?.heroOverlayRect
+            ?: cellRegistry.cellRectFor(post.sha256)
+          val startContainerRect = existingClosing?.controller?.containerClipRect
+            ?: startHeroRect
+          val startCorners = existingClosing?.controller?.containerCornerRadiiPx
+            ?: ScreenCornerRadiiPx.Zero
+          val startVelocity = existingClosing?.controller?.currentHeroVelocity ?: Rect.Zero
+          if (existingClosing != null) {
+            removeVisit(existingClosing)
+          }
+
+          val visitId = nextLayerId()
+          val controller = DetailVisitController(
+            visitId = visitId,
+            initialSha = post.sha256,
+            initialMediaFile = mediaFile,
+            cellRegistry = cellRegistry,
+            scope = scope,
+            dismissThresholdPx = dismissThresholdPx,
+            edgeGuardPx = edgeGuardPx,
+            minDragCornerPx = minDragCornerPx,
+            maxVelocityPxPerSec = maxVelocityPxPerSec,
+            initialHeroRect = startHeroRect,
+            initialContainerRect = startContainerRect,
+            initialCorners = startCorners,
+            initialHeroVelocity = startVelocity,
+          )
+          cellRegistry.activeVisits.add(controller)
+          detailVisits.add(
+            DetailVisitEntry(
+              id = visitId,
+              posts = queryPosts,
+              initialIndex = initialIndex,
+              controller = controller,
+            ),
           )
         },
         onOpenImport = onOpenImport,
@@ -298,44 +348,31 @@ private fun GalleryLayerHost(
         onBack = onBackLayer,
       )
 
-      // Pure visual exit backdrop scrim (zero touch interception on Gallery underneath).
-      Box(
-        modifier = Modifier
-          .fillMaxSize()
-          .drawBehind {
-            val a = heroController.exitingBackdropAlpha
-            if (a > 0.001f) {
-              drawRect(color = bgColor, alpha = a)
-            }
-          },
-      )
-
-      activeDetail?.let { detail ->
-        key(detail.visitId) {
-          PostDetailPagerScreen(
-            initialPosts = detail.posts,
-            initialIndex = detail.initialIndex,
-            isTopLayer = isTopLayer,
-            repository = app.vaultRepository,
-            onBack = {
-              if (activeDetail?.visitId == detail.visitId) {
-                activeDetail = null
-              }
-            },
-            onTagClick = onPushTagSearch,
-            onCurrentPageChanged = { pageIndex, _ ->
-              // Keep the underlying Gallery cell scrolled into view so dismissing from any paged
-              // image flies straight back into its exact cell!
-              val visible = gridState.layoutInfo.visibleItemsInfo.any { it.index == pageIndex }
-              if (!visible) {
-                scope.launch { gridState.scrollToItem(pageIndex) }
-              }
-            },
-          )
+      // Mounted in chronological insertion order so newer visits (both opaque detail page AND hero
+      // image) always have strictly higher z-index than older closing visits.
+      detailVisits.forEach { visit ->
+        key(visit.id) {
+          val isVisitTopInteractive = isTopLayer && visit.id == topInteractiveVisitId
+          CompositionLocalProvider(LocalDetailVisitController provides visit.controller) {
+            PostDetailPagerScreen(
+              initialPosts = visit.posts,
+              initialIndex = visit.initialIndex,
+              isTopLayer = isVisitTopInteractive,
+              repository = app.vaultRepository,
+              onBack = { removeVisit(visit) },
+              onTagClick = onPushTagSearch,
+              onCurrentPageChanged = { pageIndex, _ ->
+                if (visit.controller.isInteractive) {
+                  val visible = gridState.layoutInfo.visibleItemsInfo.any { it.index == pageIndex }
+                  if (!visible) {
+                    scope.launch { gridState.scrollToItem(pageIndex) }
+                  }
+                }
+              },
+            )
+          }
         }
       }
-
-      HeroFlightOverlay(controller = heroController)
     }
   }
 }

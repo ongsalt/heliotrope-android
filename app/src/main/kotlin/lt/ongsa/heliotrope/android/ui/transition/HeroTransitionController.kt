@@ -1,22 +1,27 @@
 package lt.ongsa.heliotrope.android.ui.transition
 
+import android.view.RoundedCorner
+import android.view.View
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
@@ -27,684 +32,700 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
-val LocalHeroTransitionController = compositionLocalOf<HeroTransitionController?> { null }
+val LocalGalleryCellRegistry = compositionLocalOf<GalleryCellRegistry?> { null }
+val LocalDetailVisitController = compositionLocalOf<DetailVisitController?> { null }
 
-enum class HeroPhase {
-  Idle,
+enum class VisitPhase {
   Opening,
   Resting,
   Dragging,
   SnappingBack,
+  Closing,
 }
 
-data class ActiveHeroSpec(
-  val sha256: String,
-  val mediaFile: File?,
-)
-
-/**
- * Independent closing flight so an image flying back into its Gallery cell keeps animating
- * smoothly even if the user immediately opens another image (or multiple images in rapid succession).
- */
-@Stable
-class ClosingHeroFlight(
-  val id: Long,
-  val sha256: String,
-  val mediaFile: File?,
-  startRect: Rect,
-  private val targetRect: Rect,
-  startDecoration: Float,
+/** Uniform similarity transform locking the opaque Detail page 1:1 to the moving hero image. */
+data class PageTransform(
+  val scale: Float,
+  val translationX: Float,
+  val translationY: Float,
 ) {
-  private val rectAnim = Animatable(startRect, Rect.VectorConverter)
-  private val decorationAnim = Animatable(startDecoration)
-
-  private var liveRect by mutableStateOf<Rect?>(startRect)
-  private var liveDecoration by mutableStateOf<Float?>(startDecoration)
-  private var targetScrollDelta by mutableStateOf(Offset.Zero)
-  private val targetAnchorTopLeft: Offset = targetRect.topLeft
-
-  private var rectJob: Job? = null
-  private var decorationJob: Job? = null
-
-  val displayRect: Rect
-    get() {
-      val base = liveRect ?: rectAnim.value
-      return if (liveRect == null && targetScrollDelta != Offset.Zero) {
-        base.translate(targetScrollDelta)
-      } else {
-        base
-      }
-    }
-
-  val rectVelocity: Rect
-    get() = rectAnim.velocity
-
-  val decorationProgress: Float
-    get() = (liveDecoration ?: decorationAnim.value).coerceIn(0f, 1f)
-
-  val cornerDp: Dp
-    get() = lerp(0f, 20f, decorationProgress).dp
-
-  val elevationDp: Dp
-    get() = lerp(0f, 16f, decorationProgress).dp
-
-  fun updateTargetCellRect(newCellRect: Rect) {
-    targetScrollDelta = newCellRect.topLeft - targetAnchorTopLeft
-  }
-
-  fun start(
-    scope: CoroutineScope,
-    initialVelocity: Rect,
-    onFinished: () -> Unit,
-  ) {
-    val startRect = liveRect ?: rectAnim.value
-    val startDeco = liveDecoration ?: decorationAnim.value
-
-    decorationJob = scope.launch {
-      decorationAnim.snapTo(startDeco)
-      liveDecoration = null
-      if (startDeco > 0.001f) {
-        decorationAnim.animateTo(
-          targetValue = 0f,
-          animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
-        )
-      }
-    }
-
-    rectJob = scope.launch {
-      rectAnim.snapTo(startRect)
-      liveRect = null
-      rectAnim.animateTo(
-        targetValue = targetRect,
-        animationSpec = HeroCloseSpring,
-        initialVelocity = initialVelocity,
-      )
-      onFinished()
-    }
-  }
-
-  fun cancel() {
-    rectJob?.cancel()
-    rectJob = null
-    decorationJob?.cancel()
-    decorationJob = null
+  companion object {
+    val Identity = PageTransform(1f, 0f, 0f)
   }
 }
 
+/** Per-corner radii in pixels (supports asymmetric split-screen / multi-window corners). */
+data class ScreenCornerRadiiPx(
+  val topLeft: Float,
+  val topRight: Float,
+  val bottomRight: Float,
+  val bottomLeft: Float,
+) {
+  val maxRadius: Float
+    get() = maxOf(topLeft, topRight, bottomRight, bottomLeft)
+
+  companion object {
+    val Zero = ScreenCornerRadiiPx(0f, 0f, 0f, 0f)
+  }
+}
+
+fun lerpCorners(
+  start: ScreenCornerRadiiPx,
+  stop: ScreenCornerRadiiPx,
+  fraction: Float,
+): ScreenCornerRadiiPx {
+  val f = fraction.coerceIn(0f, 1f)
+  return ScreenCornerRadiiPx(
+    topLeft = lerp(start.topLeft, stop.topLeft, f),
+    topRight = lerp(start.topRight, stop.topRight, f),
+    bottomRight = lerp(start.bottomRight, stop.bottomRight, f),
+    bottomLeft = lerp(start.bottomLeft, stop.bottomLeft, f),
+  )
+}
+
+private fun readViewScreenCornersPx(view: View): ScreenCornerRadiiPx {
+  val insets = view.rootWindowInsets ?: return ScreenCornerRadiiPx.Zero
+  return ScreenCornerRadiiPx(
+    topLeft = insets.getRoundedCorner(RoundedCorner.POSITION_TOP_LEFT)?.radius?.toFloat() ?: 0f,
+    topRight = insets.getRoundedCorner(RoundedCorner.POSITION_TOP_RIGHT)?.radius?.toFloat() ?: 0f,
+    bottomRight = insets.getRoundedCorner(RoundedCorner.POSITION_BOTTOM_RIGHT)?.radius?.toFloat() ?: 0f,
+    bottomLeft = insets.getRoundedCorner(RoundedCorner.POSITION_BOTTOM_LEFT)?.radius?.toFloat() ?: 0f,
+  )
+}
+
 /**
- * Single-source-of-truth, 100% interruptible 2D hero zoom & finger-follow engine supporting
- * concurrent in-flight images (e.g., one or more closing flights + an opening hero simultaneously).
+ * Observes the window's actual 4 physical corner radii in pixels without overwriting Compose's
+ * own `OnApplyWindowInsetsListener`. Automatically updates on split-screen, freeform multi-window,
+ * rotation, and foldable layout changes.
+ */
+@Composable
+fun rememberScreenCornerRadiiPx(): ScreenCornerRadiiPx {
+  val view = LocalView.current
+  val configuration = LocalConfiguration.current
+  val containerSize = LocalWindowInfo.current.containerSize
+  var corners by remember(view) { mutableStateOf(readViewScreenCornersPx(view)) }
+
+  // Refresh synchronously whenever configuration or window bounds change.
+  val latest = readViewScreenCornersPx(view)
+  if (latest != corners) {
+    corners = latest
+  }
+
+  DisposableEffect(view, configuration, containerSize) {
+    val refresh = {
+      val updated = readViewScreenCornersPx(view)
+      if (updated != corners) corners = updated
+    }
+    val layoutListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+      refresh()
+      view.post { refresh() }
+    }
+    val attachListener = object : View.OnAttachStateChangeListener {
+      override fun onViewAttachedToWindow(v: View) = refresh()
+      override fun onViewDetachedFromWindow(v: View) = Unit
+    }
+    view.addOnLayoutChangeListener(layoutListener)
+    view.addOnAttachStateChangeListener(attachListener)
+    refresh()
+    onDispose {
+      view.removeOnLayoutChangeListener(layoutListener)
+      view.removeOnAttachStateChangeListener(attachListener)
+    }
+  }
+
+  return corners
+}
+
+/**
+ * Per-GalleryLayerHost registry of thumbnail cell bounds, live display corner radii, and
+ * active/closing [DetailVisitController]s.
  */
 @Stable
-class HeroTransitionController(
-  private val scope: CoroutineScope,
-  val dismissThresholdPx: Float,
-  val edgeGuardPx: Float,
-  private val maxVelocityPxPerSec: Float,
-) {
-  /** Root container coordinates shared by Gallery cells, Detail hero slot, and HeroFlightOverlay. */
+class GalleryCellRegistry {
   var rootCoords: LayoutCoordinates? = null
+  var screenCorners by mutableStateOf(ScreenCornerRadiiPx.Zero)
 
   private val cellBounds = HashMap<String, Rect>()
-  private val detailBoundsBySha = HashMap<String, Rect>()
+  val activeVisits = mutableStateListOf<DetailVisitController>()
 
-  /** Currently mounted PostDetail hero slot bounds for [activeHero] in [rootCoords] space. */
-  val detailHeroBounds: Rect?
-    get() = activeHero?.sha256?.let { detailBoundsBySha[it] }
+  fun rootSize(): Size? {
+    val root = rootCoords ?: return null
+    if (!root.isAttached) return null
+    val s = root.size
+    return if (s.width > 0 && s.height > 0) Size(s.width.toFloat(), s.height.toFloat()) else null
+  }
 
-  /** Top edge of PostDetail's scroll viewport (below TopAppBar) in [rootCoords] space. */
-  var detailViewportTop by mutableStateOf<Float?>(null)
-    private set
-
-  var activeHero by mutableStateOf<ActiveHeroSpec?>(null)
-    private set
-
-  var phase by mutableStateOf(HeroPhase.Idle)
-    private set
-
-  /** All concurrently running close flights (e.g. previous post landing while new post opens). */
-  val closingFlights = mutableStateListOf<ClosingHeroFlight>()
-
-  private val rectAnim = Animatable(Rect.Zero, Rect.VectorConverter)
-  private val chromeAlphaAnim = Animatable(0f)
-  private val decorationAnim = Animatable(0f)
-
-  /** Synchronous rect during active finger drag / OS predictive back (zero coroutine lag). */
-  private var liveDragRect by mutableStateOf<Rect?>(null)
-  private var liveChromeAlpha by mutableStateOf<Float?>(null)
-  private var liveDecorationProgress by mutableStateOf<Float?>(null)
-
-  /** Pure visual backdrop fade after PostDetail unmounts (zero touch-blocking on Gallery). */
-  private val exitingBackdropAnim = Animatable(0f)
-  private var liveExitingBackdrop by mutableStateOf<Float?>(null)
-  private var exitingBackdropJob: Job? = null
-
-  /** Base resting rect captured at the start of a drag or predictive back gesture. */
-  private var dragBaseRect: Rect? = null
-  private var dragOffset = Offset.Zero
-
-  /** Tracks live scroll translation of the destination slot while a spring flight is running. */
-  private var targetAnchorTopLeft: Offset? = null
-  private var targetScrollDelta by mutableStateOf(Offset.Zero)
-
-  private var rectJob: Job? = null
-  private var chromeJob: Job? = null
-  private var decorationJob: Job? = null
-  private var pendingOpenVelocity = Rect.Zero
-  private var nextFlightId = 1L
-
-  val activeSha: String?
-    get() = activeHero?.sha256
-
-  /** Exact rect currently drawn by [HeroFlightOverlay] for the active hero in [rootCoords] space. */
-  val displayRect: Rect?
-    get() {
-      if (phase == HeroPhase.Idle || phase == HeroPhase.Resting) return null
-      val base = liveDragRect ?: rectAnim.value
-      if (base.width <= 0f || base.height <= 0f) return null
-      return if (liveDragRect == null && targetScrollDelta != Offset.Zero) {
-        base.translate(targetScrollDelta)
-      } else {
-        base
-      }
-    }
-
-  /** Optional top clip edge when user scrolls PostDetail underneath the TopAppBar mid-flight. */
-  val overlayClipTopPx: Float?
-    get() = if (
-      (phase == HeroPhase.Opening || phase == HeroPhase.SnappingBack) &&
-      targetScrollDelta.y < -0.5f
-    ) {
-      detailViewportTop
-    } else {
-      null
-    }
-
-  /** True when [HeroFlightOverlay] owns drawing the active hero (so Detail slot hides). */
-  val isOverlayActive: Boolean
-    get() = phase != HeroPhase.Idle && phase != HeroPhase.Resting
-
-  /** True when Gallery cell [sha256] should stay hidden (open in Detail OR flying home). */
-  fun shouldHideGalleryCell(sha256: String): Boolean =
-    activeHero?.sha256 == sha256 || closingFlights.any { it.sha256 == sha256 }
-
-  /** True when PostDetail hero [sha256] should hide its in-scroll image because overlay owns it. */
-  fun shouldHideDetailHero(sha256: String): Boolean =
-    (activeHero?.sha256 == sha256 && isOverlayActive) || closingFlights.any { it.sha256 == sha256 }
-
-  val chromeAlpha: Float
-    get() = (liveChromeAlpha ?: chromeAlphaAnim.value).coerceIn(0f, 1f)
-
-  val exitingBackdropAlpha: Float
-    get() = (liveExitingBackdrop ?: exitingBackdropAnim.value).coerceIn(0f, 1f)
-
-  private val decorationProgress: Float
-    get() = (liveDecorationProgress ?: decorationAnim.value).coerceIn(0f, 1f)
-
-  val heroCornerDp: Dp
-    get() = lerp(0f, 20f, decorationProgress).dp
-
-  val heroElevationDp: Dp
-    get() = lerp(0f, 16f, decorationProgress).dp
+  fun cellRectFor(sha256: String): Rect? = cellBounds[sha256]
 
   fun registerCellBounds(sha256: String, coords: LayoutCoordinates) {
     val root = rootCoords ?: return
     if (!root.isAttached || !coords.isAttached) return
     val rect = root.localBoundingBoxOf(coords, clipBounds = false)
     cellBounds[sha256] = rect
-    closingFlights.forEach { flight ->
-      if (flight.sha256 == sha256) {
-        flight.updateTargetCellRect(rect)
+    for (i in activeVisits.indices) {
+      val visit = activeVisits[i]
+      if (visit.activeSha == sha256) {
+        visit.onTargetCellMoved(rect)
       }
     }
   }
 
+  /** True when Gallery cell [sha256] is currently owned by any mounted visit (open or closing). */
+  fun shouldHideGalleryCell(sha256: String): Boolean {
+    for (i in activeVisits.indices) {
+      if (activeVisits[i].activeSha == sha256) return true
+    }
+    return false
+  }
+}
+
+/**
+ * Self-contained, 100% symmetric transition controller for ONE mounted `PostDetail` visit.
+ *
+ * Driven by a single unified pair of screen-space rects (`heroRect`, `containerRect`) across ALL
+ * phases (`Opening`, `Dragging`, `SnappingBack`, `Closing`):
+ * - The opaque Detail page (`Layer B`) always derives its `(scale, tx, ty)` directly from
+ *   `currentHeroRect` vs `restingHeroRect`, so the entire page follows the image everywhere.
+ * - The outer rounded clip (`Layer A`) always matches `currentContainerRect` and interpolates
+ *   between sharp cell corners (`0px`), live 4-corner display/window radii (`screenCorners`),
+ *   and floating drag-card corners cleanly across every phase and multi-window state.
+ */
+@Stable
+class DetailVisitController(
+  val visitId: Long,
+  initialSha: String,
+  initialMediaFile: File?,
+  private val cellRegistry: GalleryCellRegistry,
+  private val scope: CoroutineScope,
+  val dismissThresholdPx: Float,
+  val edgeGuardPx: Float,
+  private val minDragCornerPx: Float,
+  private val maxVelocityPxPerSec: Float,
+  private val initialHeroRect: Rect? = null,
+  private val initialContainerRect: Rect? = null,
+  private val initialCorners: ScreenCornerRadiiPx = ScreenCornerRadiiPx.Zero,
+  private val initialHeroVelocity: Rect = Rect.Zero,
+) {
+  var activeSha by mutableStateOf(initialSha)
+    private set
+
+  var activeMediaFile by mutableStateOf(initialMediaFile)
+    private set
+
+  var phase by mutableStateOf(
+    if (initialHeroRect != null && initialHeroRect.width > 0f && initialHeroRect.height > 0f) {
+      VisitPhase.Opening
+    } else {
+      VisitPhase.Resting
+    },
+  )
+    private set
+
+  val isInteractive: Boolean
+    get() = phase != VisitPhase.Closing
+
+  private val detailBoundsBySha = HashMap<String, Rect>()
+
+  val detailHeroBounds: Rect?
+    get() = detailBoundsBySha[activeSha]
+
+  var detailViewportTop by mutableStateOf<Float?>(null)
+    private set
+
+  // Single unified rect pair across Opening, Dragging, SnappingBack, and Closing.
+  private val heroRectAnim = Animatable(initialHeroRect ?: Rect.Zero, Rect.VectorConverter)
+  private val containerRectAnim = Animatable(initialContainerRect ?: initialHeroRect ?: Rect.Zero, Rect.VectorConverter)
+
+  private var liveHeroRect by mutableStateOf(initialHeroRect)
+  private var liveContainerRect by mutableStateOf(initialContainerRect ?: initialHeroRect)
+
+  // Drag / floating-card progress [0f..1f] (only non-zero during Dragging / SnappingBack).
+  private val dragFractionAnim = Animatable(0f)
+  private var liveDragFraction by mutableStateOf<Float?>(null)
+
+  // Corner interpolation anchors for Opening and Closing.
+  private var openStartWidthPx = initialContainerRect?.width ?: initialHeroRect?.width ?: 0f
+  private var openStartCorners = initialCorners
+  private var closeStartWidthPx = 0f
+  private var closeTargetWidthPx = 0f
+  private var closeStartCorners = ScreenCornerRadiiPx.Zero
+
+  // Live scroll tracking during Opening (detail scroll) and Closing (gallery scroll).
+  private var targetAnchorTopLeft: Offset? = null
+  private var targetScrollDelta by mutableStateOf(Offset.Zero)
+
+  private var dragOffset = Offset.Zero
+  private var openAnimationLaunched = false
+
+  private var heroJob: Job? = null
+  private var containerJob: Job? = null
+  private var dragFractionJob: Job? = null
+
+  /** True when THIS visit's own [VisitHeroOverlay] owns drawing the hero image (aspect morphing). */
+  val isHeroOverlayVisible: Boolean
+    get() = phase == VisitPhase.Opening || phase == VisitPhase.Closing
+
+  fun shouldHideDetailHero(sha256: String): Boolean =
+    activeSha == sha256 && isHeroOverlayVisible
+
+  /** Current screen-space hero rect in ALL animated phases (`null` at `Resting`). */
+  val currentHeroRect: Rect?
+    get() {
+      if (phase == VisitPhase.Resting) return null
+      val base = liveHeroRect ?: heroRectAnim.value
+      if (base.width <= 0f || base.height <= 0f) return null
+      return if (liveHeroRect == null && targetScrollDelta != Offset.Zero) {
+        base.translate(targetScrollDelta)
+      } else {
+        base
+      }
+    }
+
+  /** Hero overlay rect during Opening / Closing. */
+  val heroOverlayRect: Rect?
+    get() = if (isHeroOverlayVisible) currentHeroRect else null
+
+  val currentHeroVelocity: Rect
+    get() = heroRectAnim.velocity
+
+  /** Current screen-space clip rect for the opaque Detail card in ALL animated phases (`null` at `Resting`). */
+  val containerClipRect: Rect?
+    get() {
+      if (phase == VisitPhase.Resting) return null
+      val raw = liveContainerRect ?: containerRectAnim.value
+      if (raw.width <= 0f || raw.height <= 0f) return null
+      val translated = if (liveContainerRect == null && phase == VisitPhase.Closing && targetScrollDelta != Offset.Zero) {
+        raw.translate(targetScrollDelta)
+      } else {
+        raw
+      }
+      if (phase == VisitPhase.Opening) {
+        val rootSize = cellRegistry.rootSize() ?: return translated
+        return Rect(
+          left = translated.left.coerceIn(0f, rootSize.width),
+          top = translated.top.coerceIn(0f, rootSize.height),
+          right = translated.right.coerceIn(0f, rootSize.width),
+          bottom = translated.bottom.coerceIn(0f, rootSize.height),
+        )
+      }
+      return translated
+    }
+
+  /**
+   * Computes the exact `(scale, tx, ty)` (with `TransformOrigin(0f, 0f)`) that locks the Detail
+   * page 1:1 to [currentHeroRect] across Opening, Dragging, SnappingBack, and Closing.
+   */
+  val pageTransform: PageTransform
+    get() {
+      if (phase == VisitPhase.Resting) return PageTransform.Identity
+      val hero = currentHeroRect ?: return PageTransform.Identity
+      val resting = detailBoundsBySha[activeSha] ?: return PageTransform.Identity
+      if (resting.width <= 0f) return PageTransform.Identity
+      val scale = (hero.width / resting.width).coerceIn(0.2f, 1.25f)
+      val tx = hero.center.x - resting.center.x * scale
+      val ty = hero.center.y - resting.center.y * scale
+      return PageTransform(scale = scale, translationX = tx, translationY = ty)
+    }
+
+  /**
+   * Live 4-corner radii in pixels matching the actual display/window corners at rest, `0px` at
+   * the sharp Gallery cell, and smoothly rounded floating card corners during drag.
+   */
+  val containerCornerRadiiPx: ScreenCornerRadiiPx
+    get() {
+      val screenCorners = cellRegistry.screenCorners
+      return when (phase) {
+        VisitPhase.Resting -> screenCorners
+        VisitPhase.Opening -> {
+          val clip = containerClipRect ?: return openStartCorners
+          val rootW = cellRegistry.rootSize()?.width ?: return openStartCorners
+          val denom = (rootW - openStartWidthPx).coerceAtLeast(1f)
+          val progress = ((clip.width - openStartWidthPx) / denom).coerceIn(0f, 1f)
+          lerpCorners(openStartCorners, screenCorners, progress)
+        }
+        VisitPhase.Dragging, VisitPhase.SnappingBack -> {
+          val frac = (liveDragFraction ?: dragFractionAnim.value).coerceIn(0f, 1f)
+          val target = floatingDragCorners(screenCorners)
+          lerpCorners(screenCorners, target, frac)
+        }
+        VisitPhase.Closing -> {
+          val clip = containerClipRect ?: return ScreenCornerRadiiPx.Zero
+          val denom = (closeStartWidthPx - closeTargetWidthPx).coerceAtLeast(1f)
+          val remaining = ((clip.width - closeTargetWidthPx) / denom).coerceIn(0f, 1f)
+          lerpCorners(ScreenCornerRadiiPx.Zero, closeStartCorners, remaining)
+        }
+      }
+    }
+
+  val containerElevationDp: Dp
+    get() = when (phase) {
+      VisitPhase.Resting -> 0.dp
+      VisitPhase.Opening -> {
+        val clip = containerClipRect ?: return 0.dp
+        val rootW = cellRegistry.rootSize()?.width ?: return 0.dp
+        val denom = (rootW - openStartWidthPx).coerceAtLeast(1f)
+        val progress = ((clip.width - openStartWidthPx) / denom).coerceIn(0f, 1f)
+        lerp(0f, 18f, progress).dp
+      }
+      VisitPhase.Dragging, VisitPhase.SnappingBack -> 18.dp
+      VisitPhase.Closing -> {
+        val clip = containerClipRect ?: return 0.dp
+        val denom = (closeStartWidthPx - closeTargetWidthPx).coerceAtLeast(1f)
+        val remaining = ((clip.width - closeTargetWidthPx) / denom).coerceIn(0f, 1f)
+        lerp(0f, 18f, remaining).dp
+      }
+    }
+
+  val overlayClipTopPx: Float?
+    get() = if (phase == VisitPhase.Opening && targetScrollDelta.y < -0.5f) {
+      detailViewportTop
+    } else {
+      null
+    }
+
+  private fun floatingDragCorners(screen: ScreenCornerRadiiPx): ScreenCornerRadiiPx =
+    ScreenCornerRadiiPx(
+      topLeft = maxOf(screen.topLeft, minDragCornerPx),
+      topRight = maxOf(screen.topRight, minDragCornerPx),
+      bottomRight = maxOf(screen.bottomRight, minDragCornerPx),
+      bottomLeft = maxOf(screen.bottomLeft, minDragCornerPx),
+    )
+
   fun registerDetailViewportTop(coords: LayoutCoordinates) {
-    val root = rootCoords ?: return
+    val root = cellRegistry.rootCoords ?: return
     if (!root.isAttached || !coords.isAttached) return
-    detailViewportTop = root.localBoundingBoxOf(coords, clipBounds = false).top
+    if (phase != VisitPhase.Resting && phase != VisitPhase.Opening) return
+    if (phase == VisitPhase.Resting || !openAnimationLaunched) {
+      detailViewportTop = root.localBoundingBoxOf(coords, clipBounds = false).top
+    }
   }
 
   fun registerDetailHeroBounds(sha256: String, coords: LayoutCoordinates) {
-    val root = rootCoords ?: return
+    val root = cellRegistry.rootCoords ?: return
     if (!root.isAttached || !coords.isAttached) return
+    val isUnscaled = phase == VisitPhase.Resting || (phase == VisitPhase.Opening && !openAnimationLaunched)
+    if (!isUnscaled) return
+
     val rect = root.localBoundingBoxOf(coords, clipBounds = false)
     if (rect.width <= 0f || rect.height <= 0f) return
     detailBoundsBySha[sha256] = rect
 
-    if (activeHero?.sha256 == sha256) {
-      when {
-        phase == HeroPhase.Opening && rectJob == null -> {
-          val vel = pendingOpenVelocity
-          pendingOpenVelocity = Rect.Zero
-          launchOpenAnimation(rect, initialVelocity = vel)
-        }
-        phase == HeroPhase.Opening || phase == HeroPhase.SnappingBack -> {
-          targetAnchorTopLeft?.let { anchor ->
-            targetScrollDelta = rect.topLeft - anchor
-          }
-        }
-      }
+    if (activeSha == sha256 && phase == VisitPhase.Opening && !openAnimationLaunched) {
+      openAnimationLaunched = true
+      launchOpenAnimation(rect)
     }
   }
 
-  /**
-   * Syncs the active hero when the user swipes horizontally inside `PostDetail`'s `HorizontalPager`,
-   * so Gallery underneath hides the new active cell and dismissing flies straight into it!
-   */
-  fun syncActiveHero(sha256: String, mediaFile: File?) {
-    if (activeHero?.sha256 == sha256) return
-    if (phase == HeroPhase.Dragging) return
+  fun onTargetCellMoved(newCellRect: Rect) {
+    if (phase != VisitPhase.Closing) return
+    targetAnchorTopLeft?.let { anchor ->
+      targetScrollDelta = newCellRect.topLeft - anchor
+    }
+  }
 
-    if (phase == HeroPhase.Opening || phase == HeroPhase.SnappingBack) {
-      rectJob?.cancel()
-      rectJob = null
-      chromeJob?.cancel()
-      chromeJob = null
-      decorationJob?.cancel()
-      decorationJob = null
-      liveDragRect = null
-      liveChromeAlpha = null
-      liveDecorationProgress = null
+  fun syncActiveHero(sha256: String, mediaFile: File?) {
+    if (phase == VisitPhase.Closing || phase == VisitPhase.Dragging) return
+    if (activeSha == sha256) {
+      if (activeMediaFile == null && mediaFile != null) activeMediaFile = mediaFile
+      return
+    }
+
+    if (phase == VisitPhase.Opening || phase == VisitPhase.SnappingBack) {
+      cancelJobs()
+      liveHeroRect = null
+      liveContainerRect = null
+      liveDragFraction = null
       targetAnchorTopLeft = null
       targetScrollDelta = Offset.Zero
-      scope.launch {
-        chromeAlphaAnim.snapTo(1f)
-        decorationAnim.snapTo(0f)
-      }
+      phase = VisitPhase.Resting
     }
 
-    activeHero = ActiveHeroSpec(sha256 = sha256, mediaFile = mediaFile)
-    phase = HeroPhase.Resting
+    activeSha = sha256
+    activeMediaFile = mediaFile
   }
 
-  fun openPost(sha256: String, mediaFile: File?, onPushRoute: () -> Unit) {
-    // Catch an in-flight closing animation for the SAME post mid-air with its exact rect & velocity!
-    val existingClosing = closingFlights.lastOrNull { it.sha256 == sha256 }
-    val currentVelocity: Rect
-    val startRect: Rect?
-    val startDecoration: Float
-
-    if (existingClosing != null) {
-      startRect = existingClosing.displayRect
-      currentVelocity = existingClosing.rectVelocity
-      startDecoration = existingClosing.decorationProgress
-      existingClosing.cancel()
-      closingFlights.remove(existingClosing)
+  private fun launchOpenAnimation(targetHeroRect: Rect) {
+    val startHero = liveHeroRect ?: initialHeroRect ?: targetHeroRect
+    val startContainer = liveContainerRect ?: initialContainerRect ?: startHero
+    val rootSize = cellRegistry.rootSize()
+    val targetContainer = if (rootSize != null) {
+      Rect(0f, 0f, rootSize.width, rootSize.height)
     } else {
-      startRect = cellBounds[sha256]
-      currentVelocity = Rect.Zero
-      startDecoration = 0f
+      targetHeroRect
     }
 
-    // Clear any lingering exit backdrop immediately when opening a new post.
-    exitingBackdropJob?.cancel()
-    exitingBackdropJob = null
-    liveExitingBackdrop = 0f
-    scope.launch {
-      exitingBackdropAnim.snapTo(0f)
-      liveExitingBackdrop = null
-    }
-
-    rectJob?.cancel()
-    rectJob = null
-    chromeJob?.cancel()
-    chromeJob = null
-    decorationJob?.cancel()
-    decorationJob = null
-    liveDragRect = null
-    liveChromeAlpha = null
-    targetAnchorTopLeft = null
+    openStartWidthPx = startContainer.width
+    targetAnchorTopLeft = targetHeroRect.topLeft
     targetScrollDelta = Offset.Zero
-    dragBaseRect = null
-    dragOffset = Offset.Zero
 
-    liveDecorationProgress = startDecoration
-    decorationJob = scope.launch {
-      decorationAnim.snapTo(startDecoration)
-      liveDecorationProgress = null
-      if (startDecoration > 0.001f) {
-        decorationAnim.animateTo(0f, animationSpec = tween(160, easing = FastOutSlowInEasing))
+    containerJob?.cancel()
+    containerJob = scope.launch {
+      if (startContainer.width > 0f && startContainer.height > 0f) {
+        containerRectAnim.snapTo(startContainer)
       }
-      decorationJob = null
-    }
-
-    activeHero = ActiveHeroSpec(sha256 = sha256, mediaFile = mediaFile)
-    detailBoundsBySha.remove(sha256)
-
-    if (startRect != null && startRect.width > 0f && startRect.height > 0f) {
-      phase = HeroPhase.Opening
-      pendingOpenVelocity = currentVelocity
-      liveDragRect = startRect
-      liveChromeAlpha = 0f
-      chromeJob = scope.launch {
-        chromeAlphaAnim.snapTo(0f)
-        liveChromeAlpha = null
-        chromeAlphaAnim.animateTo(1f, animationSpec = tween(220))
-        chromeJob = null
-      }
-      onPushRoute()
-
-      val knownTarget = detailBoundsBySha[sha256]
-      if (knownTarget != null) {
-        val vel = pendingOpenVelocity
-        pendingOpenVelocity = Rect.Zero
-        launchOpenAnimation(knownTarget, initialVelocity = vel)
-      }
-    } else {
-      phase = HeroPhase.Resting
-      scope.launch { chromeAlphaAnim.snapTo(1f) }
-      onPushRoute()
-    }
-  }
-
-  private fun launchOpenAnimation(
-    targetRect: Rect,
-    initialVelocity: Rect = Rect.Zero,
-  ) {
-    val start = displayRect ?: rectAnim.value
-    liveDragRect = start
-    targetAnchorTopLeft = targetRect.topLeft
-    targetScrollDelta = Offset.Zero
-    rectJob?.cancel()
-    rectJob = scope.launch {
-      if (start.width > 0f && start.height > 0f) {
-        rectAnim.snapTo(start)
-      }
-      liveDragRect = null
-      rectAnim.animateTo(
-        targetValue = targetRect,
+      liveContainerRect = null
+      containerRectAnim.animateTo(
+        targetValue = targetContainer,
         animationSpec = HeroOpenSpring,
-        initialVelocity = initialVelocity,
+        initialVelocity = initialHeroVelocity,
       )
-      if (phase == HeroPhase.Opening) {
-        phase = HeroPhase.Resting
+      containerJob = null
+    }
+
+    heroJob?.cancel()
+    heroJob = scope.launch {
+      if (startHero.width > 0f && startHero.height > 0f) {
+        heroRectAnim.snapTo(startHero)
+      }
+      liveHeroRect = null
+      heroRectAnim.animateTo(
+        targetValue = targetHeroRect,
+        animationSpec = HeroOpenSpring,
+        initialVelocity = initialHeroVelocity,
+      )
+      if (phase == VisitPhase.Opening) {
+        cancelJobs()
+        liveHeroRect = null
+        liveContainerRect = null
+        liveDragFraction = null
         targetAnchorTopLeft = null
         targetScrollDelta = Offset.Zero
-        rectJob = null
+        phase = VisitPhase.Resting
       }
     }
   }
 
-  /**
-   * Begins a direct 2D drag (or catches an active snap-back / opening flight seamlessly!).
-   * Returns the initial offset relative to the resting hero center, or `null` if the hero
-   * is not ready to be dragged yet.
-   */
   fun beginDirectDrag(sha256: String): Offset? {
-    if (activeHero?.sha256 != sha256) return null
+    if (phase == VisitPhase.Closing || activeSha != sha256) return null
     val resting = detailBoundsBySha[sha256] ?: return null
 
-    val currentRect = displayRect ?: resting
-    rectJob?.cancel()
-    rectJob = null
-    chromeJob?.cancel()
-    chromeJob = null
-    decorationJob?.cancel()
-    decorationJob = null
+    val current = currentHeroRect ?: resting
+    val initialOffset = current.center - resting.center
+
+    cancelJobs()
     targetAnchorTopLeft = null
     targetScrollDelta = Offset.Zero
 
-    dragBaseRect = resting
-    dragOffset = currentRect.center - resting.center
-    phase = HeroPhase.Dragging
-    applyDragTransform(dragOffset, forcedProgress = null)
+    dragOffset = initialOffset
+    phase = VisitPhase.Dragging
+    applyDragRects(resting, dragOffset, forcedProgress = null)
     return dragOffset
   }
 
   fun updateDirectDrag(offset: Offset) {
-    if (phase != HeroPhase.Dragging) return
+    if (phase != VisitPhase.Dragging) return
+    val resting = detailBoundsBySha[activeSha] ?: return
     dragOffset = offset
-    applyDragTransform(offset, forcedProgress = null)
+    applyDragRects(resting, offset, forcedProgress = null)
   }
 
   fun updatePredictiveBack(sha256: String, offset: Offset, progress: Float) {
-    if (activeHero?.sha256 != sha256) return
+    if (phase == VisitPhase.Closing || activeSha != sha256) return
     val resting = detailBoundsBySha[sha256] ?: return
-    if (phase != HeroPhase.Dragging) {
-      rectJob?.cancel()
-      rectJob = null
-      chromeJob?.cancel()
-      chromeJob = null
-      decorationJob?.cancel()
-      decorationJob = null
+    if (phase != VisitPhase.Dragging) {
+      cancelJobs()
       targetAnchorTopLeft = null
       targetScrollDelta = Offset.Zero
-      dragBaseRect = resting
-      phase = HeroPhase.Dragging
+      phase = VisitPhase.Dragging
     }
     dragOffset = offset
-    applyDragTransform(offset, forcedProgress = progress.coerceIn(0f, 1f))
+    applyDragRects(resting, offset, forcedProgress = progress.coerceIn(0f, 1f))
   }
 
-  private fun applyDragTransform(offset: Offset, forcedProgress: Float?) {
-    val base = dragBaseRect ?: return
+  private fun applyDragRects(restingHero: Rect, offset: Offset, forcedProgress: Float?) {
     val manualFraction = if (forcedProgress != null) {
       (maxOf(abs(offset.x), abs(offset.y)) / dismissThresholdPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
     } else {
       (offset.y / dismissThresholdPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
     }
     val fraction = if (forcedProgress != null) maxOf(manualFraction, forcedProgress) else manualFraction
-    val scale = lerp(1f, 0.68f, fraction)
-    val w = base.width * scale
-    val h = base.height * scale
-    val cx = base.center.x + offset.x
-    val cy = base.center.y + offset.y
+    val scale = lerp(1f, 0.72f, fraction)
+    val pivot = restingHero.center
 
-    liveDecorationProgress = fraction
-    liveDragRect = Rect(
-      left = cx - w / 2f,
-      top = cy - h / 2f,
-      right = cx + w / 2f,
-      bottom = cy + h / 2f,
-    )
-    liveChromeAlpha = (1f - fraction * 1.45f).coerceIn(0f, 1f)
+    liveHeroRect = scaleAndTranslateRect(restingHero, pivot, scale, offset)
+    val rootSize = cellRegistry.rootSize()
+    liveContainerRect = if (rootSize != null) {
+      scaleAndTranslateRect(Rect(0f, 0f, rootSize.width, rootSize.height), pivot, scale, offset)
+    } else {
+      liveHeroRect
+    }
+    liveDragFraction = fraction
   }
 
-  fun finishDirectDrag(velocity: Velocity, onPopRoute: () -> Unit) {
-    if (phase != HeroPhase.Dragging) return
+  fun finishDirectDrag(velocity: Velocity, onClosed: () -> Unit) {
+    if (phase != VisitPhase.Dragging) return
     if (shouldCommitHeroPullDownDismiss(dragOffset.y, velocity.y, dismissThresholdPx)) {
-      commitDismiss(velocity = velocity, onPopRoute = onPopRoute)
+      startClosing(velocity = velocity, onClosed = onClosed)
     } else {
       cancelDrag(velocity = velocity)
     }
   }
 
   fun cancelDrag(velocity: Velocity = Velocity.Zero) {
-    if (phase != HeroPhase.Dragging) return
-    val target = activeHero?.sha256?.let { detailBoundsBySha[it] } ?: dragBaseRect
-    val start = displayRect ?: rectAnim.value
-    val startAlpha = liveChromeAlpha ?: chromeAlphaAnim.value
-    val startDecoration = liveDecorationProgress ?: decorationAnim.value
+    if (phase != VisitPhase.Dragging) return
+    val restingHero = detailBoundsBySha[activeSha]
+    val rootSize = cellRegistry.rootSize()
+    val screenRect = rootSize?.let { Rect(0f, 0f, it.width, it.height) }
+    val startHero = currentHeroRect
+    val startContainer = containerClipRect ?: screenRect
+    val startDragFrac = (liveDragFraction ?: dragFractionAnim.value).coerceIn(0f, 1f)
 
-    if (target == null || start.width <= 0f) {
-      liveDragRect = null
-      liveChromeAlpha = null
-      liveDecorationProgress = null
-      targetAnchorTopLeft = null
-      targetScrollDelta = Offset.Zero
-      phase = HeroPhase.Resting
+    if (restingHero == null || startHero == null || startContainer == null || screenRect == null) {
+      liveHeroRect = null
+      liveContainerRect = null
+      liveDragFraction = null
       dragOffset = Offset.Zero
+      phase = VisitPhase.Resting
       return
     }
 
-    phase = HeroPhase.SnappingBack
-    liveDragRect = start
-    liveChromeAlpha = startAlpha
-    liveDecorationProgress = startDecoration
-    targetAnchorTopLeft = target.topLeft
-    targetScrollDelta = Offset.Zero
+    phase = VisitPhase.SnappingBack
+    liveHeroRect = startHero
+    liveContainerRect = startContainer
+    liveDragFraction = startDragFrac
+
     val vx = velocity.x.coerceIn(-maxVelocityPxPerSec, maxVelocityPxPerSec)
     val vy = velocity.y.coerceIn(-maxVelocityPxPerSec, maxVelocityPxPerSec)
+    val rectVel = Rect(vx, vy, vx, vy)
 
-    rectJob?.cancel()
-    rectJob = scope.launch {
-      rectAnim.snapTo(start)
-      liveDragRect = null
-      rectAnim.animateTo(
-        targetValue = target,
-        animationSpec = HeroSnapBackSpring,
-        initialVelocity = Rect(vx, vy, vx, vy),
-      )
-      if (phase == HeroPhase.SnappingBack) {
-        phase = HeroPhase.Resting
-        targetAnchorTopLeft = null
-        targetScrollDelta = Offset.Zero
-        dragOffset = Offset.Zero
-        rectJob = null
-      }
-    }
-
-    chromeJob?.cancel()
-    chromeJob = scope.launch {
-      chromeAlphaAnim.snapTo(startAlpha)
-      liveChromeAlpha = null
-      chromeAlphaAnim.animateTo(1f, animationSpec = tween(200))
-      chromeJob = null
-    }
-
-    decorationJob?.cancel()
-    decorationJob = scope.launch {
-      decorationAnim.snapTo(startDecoration)
-      liveDecorationProgress = null
-      decorationAnim.animateTo(
+    dragFractionJob?.cancel()
+    dragFractionJob = scope.launch {
+      dragFractionAnim.snapTo(startDragFrac)
+      liveDragFraction = null
+      dragFractionAnim.animateTo(
         targetValue = 0f,
         animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
       )
-      decorationJob = null
+      dragFractionJob = null
+    }
+
+    containerJob?.cancel()
+    containerJob = scope.launch {
+      containerRectAnim.snapTo(startContainer)
+      liveContainerRect = null
+      containerRectAnim.animateTo(
+        targetValue = screenRect,
+        animationSpec = HeroSnapBackSpring,
+        initialVelocity = rectVel,
+      )
+      containerJob = null
+    }
+
+    heroJob?.cancel()
+    heroJob = scope.launch {
+      heroRectAnim.snapTo(startHero)
+      liveHeroRect = null
+      heroRectAnim.animateTo(
+        targetValue = restingHero,
+        animationSpec = HeroSnapBackSpring,
+        initialVelocity = rectVel,
+      )
+      if (phase == VisitPhase.SnappingBack) {
+        cancelJobs()
+        liveHeroRect = null
+        liveContainerRect = null
+        liveDragFraction = null
+        dragOffset = Offset.Zero
+        phase = VisitPhase.Resting
+      }
     }
   }
 
   /**
-   * Spawns an independent [ClosingHeroFlight] from the EXACT current on-screen rect with
-   * preserved 2D finger fling velocity, and immediately frees [activeHero] so the user can tap
-   * any other image while this photo is still flying home!
+   * 100% symmetric close from ANY phase (`Resting`, `Dragging`, `SnappingBack`, or `Opening`):
+   * - Starts from the exact current 4-corner radii (`screenCorners` on Back button, floating drag
+   *   corners on drag-release, or mid-open corners on mid-Opening cancel) and interpolates smoothly
+   *   down to `0px` as `containerRect` shrinks into `targetCell`.
    */
-  fun commitDismiss(
+  fun startClosing(
     velocity: Velocity = Velocity.Zero,
-    onPopRoute: () -> Unit,
+    onClosed: () -> Unit,
   ) {
-    val hero = activeHero
-    if (hero == null) {
-      onPopRoute()
+    if (phase == VisitPhase.Closing) return
+
+    val rootSize = cellRegistry.rootSize()
+    val restingHero = detailBoundsBySha[activeSha]
+    val targetCell = cellRegistry.cellRectFor(activeSha)
+    val screenRect = rootSize?.let { Rect(0f, 0f, it.width, it.height) }
+
+    val startHeroRect = currentHeroRect ?: restingHero
+    val startContainerRect = containerClipRect ?: screenRect
+    val startCorners = containerCornerRadiiPx
+
+    cancelJobs()
+    phase = VisitPhase.Closing
+
+    val startVisible = startHeroRect != null &&
+      startHeroRect.width > 0f &&
+      startHeroRect.height > 0f &&
+      (rootSize == null || (startHeroRect.bottom > 0f && startHeroRect.top < rootSize.height))
+
+    if (startHeroRect == null || !startVisible || targetCell == null || targetCell.width <= 0f) {
+      onClosed()
       return
     }
 
-    val startRect = displayRect ?: detailBoundsBySha[hero.sha256]
-    val targetRect = cellBounds[hero.sha256]
-    val startAlpha = liveChromeAlpha ?: chromeAlphaAnim.value
-    val startDecoration = liveDecorationProgress ?: decorationAnim.value
-
-    rectJob?.cancel()
-    rectJob = null
-    chromeJob?.cancel()
-    chromeJob = null
-    decorationJob?.cancel()
-    decorationJob = null
-    liveDragRect = null
-    liveChromeAlpha = null
-    liveDecorationProgress = null
-    targetAnchorTopLeft = null
+    val containerStart = startContainerRect ?: startHeroRect
+    closeStartCorners = startCorners
+    closeStartWidthPx = containerStart.width
+    closeTargetWidthPx = targetCell.width
+    targetAnchorTopLeft = targetCell.topLeft
     targetScrollDelta = Offset.Zero
-    dragBaseRect = null
-    dragOffset = Offset.Zero
 
-    // Free activeHero and unmount PostDetail immediately so Gallery is 100% live on Frame 0!
-    activeHero = null
-    phase = HeroPhase.Idle
-    onPopRoute()
-
-    // Softly dissolve any remaining background scrim (zero pointer interception!).
-    exitingBackdropJob?.cancel()
-    liveExitingBackdrop = startAlpha
-    exitingBackdropJob = scope.launch {
-      exitingBackdropAnim.snapTo(startAlpha)
-      liveExitingBackdrop = null
-      if (startAlpha > 0.01f) {
-        exitingBackdropAnim.animateTo(0f, animationSpec = tween(140))
-      }
-      exitingBackdropJob = null
-    }
-
-    val rootHeight = rootCoords?.size?.height?.toFloat() ?: Float.MAX_VALUE
-    val startIsVisible = startRect != null &&
-      startRect.width > 0f &&
-      startRect.height > 0f &&
-      startRect.bottom > 0f &&
-      startRect.top < rootHeight
-
-    if (startRect == null || !startIsVisible || targetRect == null || targetRect.width <= 0f) {
-      return
-    }
+    liveHeroRect = startHeroRect
+    liveContainerRect = containerStart
+    liveDragFraction = null
 
     val vx = velocity.x.coerceIn(-maxVelocityPxPerSec, maxVelocityPxPerSec)
     val vy = velocity.y.coerceIn(-maxVelocityPxPerSec, maxVelocityPxPerSec)
+    val rectVel = Rect(vx, vy, vx, vy)
 
-    // Remove any stale closing flight for the same sha before launching the fresh one.
-    closingFlights.filter { it.sha256 == hero.sha256 }.forEach { old ->
-      old.cancel()
-      closingFlights.remove(old)
+    containerJob = scope.launch {
+      containerRectAnim.snapTo(containerStart)
+      liveContainerRect = null
+      containerRectAnim.animateTo(
+        targetValue = targetCell,
+        animationSpec = HeroCloseSpring,
+        initialVelocity = rectVel,
+      )
+      containerJob = null
     }
 
-    val flight = ClosingHeroFlight(
-      id = nextFlightId++,
-      sha256 = hero.sha256,
-      mediaFile = hero.mediaFile,
-      startRect = startRect,
-      targetRect = targetRect,
-      startDecoration = startDecoration,
-    )
-    closingFlights.add(flight)
-    flight.start(
-      scope = scope,
-      initialVelocity = Rect(vx, vy, vx, vy),
-      onFinished = { closingFlights.remove(flight) },
-    )
+    heroJob = scope.launch {
+      heroRectAnim.snapTo(startHeroRect)
+      liveHeroRect = null
+      heroRectAnim.animateTo(
+        targetValue = targetCell,
+        animationSpec = HeroCloseSpring,
+        initialVelocity = rectVel,
+      )
+      cancelJobs()
+      onClosed()
+    }
   }
 
-  /** Hard-clears all active and closing flight state (e.g. post deleted or navigated away). */
-  fun clearImmediately() {
-    rectJob?.cancel()
-    rectJob = null
-    chromeJob?.cancel()
-    chromeJob = null
-    decorationJob?.cancel()
-    decorationJob = null
-    exitingBackdropJob?.cancel()
-    exitingBackdropJob = null
-    closingFlights.forEach { it.cancel() }
-    closingFlights.clear()
-    liveDragRect = null
-    liveChromeAlpha = null
-    liveDecorationProgress = null
-    liveExitingBackdrop = 0f
-    scope.launch {
-      exitingBackdropAnim.snapTo(0f)
-      liveExitingBackdrop = null
-    }
-    targetAnchorTopLeft = null
-    targetScrollDelta = Offset.Zero
-    dragBaseRect = null
-    dragOffset = Offset.Zero
-    detailBoundsBySha.clear()
-    activeHero = null
-    phase = HeroPhase.Idle
+  fun cancelAll() {
+    cancelJobs()
+  }
+
+  private fun cancelJobs() {
+    heroJob?.cancel()
+    heroJob = null
+    containerJob?.cancel()
+    containerJob = null
+    dragFractionJob?.cancel()
+    dragFractionJob = null
   }
 }
 
-@Composable
-fun rememberHeroTransitionController(): HeroTransitionController {
-  val scope = rememberCoroutineScope()
-  val density = LocalDensity.current
-  val dismissThresholdPx = with(density) { 220.dp.toPx() }
-  val edgeGuardPx = with(density) { 28.dp.toPx() }
-  val maxVelocityPxPerSec = with(density) { 2800.dp.toPx() }
-  return remember(scope, dismissThresholdPx, edgeGuardPx, maxVelocityPxPerSec) {
-    HeroTransitionController(
-      scope = scope,
-      dismissThresholdPx = dismissThresholdPx,
-      edgeGuardPx = edgeGuardPx,
-      maxVelocityPxPerSec = maxVelocityPxPerSec,
-    )
-  }
-}
+private fun scaleAndTranslateRect(
+  rect: Rect,
+  pivot: Offset,
+  scale: Float,
+  translation: Offset,
+): Rect = Rect(
+  left = pivot.x + (rect.left - pivot.x) * scale + translation.x,
+  top = pivot.y + (rect.top - pivot.y) * scale + translation.y,
+  right = pivot.x + (rect.right - pivot.x) * scale + translation.x,
+  bottom = pivot.y + (rect.bottom - pivot.y) * scale + translation.y,
+)

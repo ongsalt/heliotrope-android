@@ -5,6 +5,7 @@ import androidx.activity.BackEventCompat
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
@@ -51,9 +52,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
@@ -63,11 +71,15 @@ import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import coil3.imageLoader
 import java.io.File
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.abs
 import kotlin.math.hypot
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -79,18 +91,21 @@ import lt.ongsa.heliotrope.android.domain.model.TagWithCount
 import lt.ongsa.heliotrope.android.domain.util.normalizeUrl
 import lt.ongsa.heliotrope.android.domain.util.parseTagInputs
 import lt.ongsa.heliotrope.android.ui.components.shareVaultImage
-import lt.ongsa.heliotrope.android.ui.transition.HeroPhase
-import lt.ongsa.heliotrope.android.ui.transition.LocalHeroTransitionController
+import lt.ongsa.heliotrope.android.ui.transition.LocalDetailVisitController
+import lt.ongsa.heliotrope.android.ui.transition.ScreenCornerRadiiPx
+import lt.ongsa.heliotrope.android.ui.transition.VisitHeroOverlay
+import lt.ongsa.heliotrope.android.ui.transition.VisitPhase
 import lt.ongsa.heliotrope.android.ui.transition.buildHeroImageRequest
 import lt.ongsa.heliotrope.android.ui.transition.buildThumbnailImageRequest
 
 /**
  * Multi-post pager detail view backed by the active Gallery query results.
- * - Horizontal swipe pages smoothly through [initialPosts] with zero mid-swipe recomposition,
- *   background grid scrolling, SQLite queries, or off-screen image decoding.
- * - Pull-down when scrolled to the top grabs the current hero image in 2D and flies it straight
- *   back into THAT post's exact Gallery cell.
- * - OS predictive back works from both screen edges.
+ * - Always renders with a 100% opaque background (never cross-fades over the Search/Gallery page).
+ * - Horizontal swipe pages smoothly through [initialPosts] with idle `N ± 2` background prefetch
+ *   and zero mid-swipe recomposition.
+ * - Pull-down from scroll top (and OS predictive back) shrinks the entire opaque page into a 2D
+ *   rounded card following the finger; releasing to dismiss smoothly shrinks the page + hero into
+ *   the Gallery cell while immediately releasing touch input to the Gallery underneath.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -105,7 +120,7 @@ fun PostDetailPagerScreen(
 ) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
-  val heroController = LocalHeroTransitionController.current
+  val visitController = LocalDetailVisitController.current
   val revision by repository.revision.collectAsState()
 
   var posts by remember(initialPosts) { mutableStateOf(initialPosts) }
@@ -117,7 +132,6 @@ fun PostDetailPagerScreen(
   val safeInitialPage = initialIndex.coerceIn(0, (posts.size - 1).coerceAtLeast(0))
   val pagerState = rememberPagerState(initialPage = safeInitialPage, pageCount = { posts.size })
 
-  // Keep latest references for long-lived gesture/effect blocks without restarting them on page flips.
   val latestPosts by rememberUpdatedState(posts)
   val latestOnBack by rememberUpdatedState(onBack)
   val latestOnPageChanged by rememberUpdatedState(onCurrentPageChanged)
@@ -128,6 +142,7 @@ fun PostDetailPagerScreen(
 
   val isEditing = editingSha != null
   val isFullscreen = fullscreenFile != null
+  val isVisitInteractive = visitController?.isInteractive ?: true
 
   // Shared in-memory detail cache invalidated when repository revision advances, avoiding duplicate
   // SQLite reads between the TopAppBar actions and individual pager pages.
@@ -151,24 +166,22 @@ fun PostDetailPagerScreen(
       null
     }
 
-  // Only enable beyondViewportPageCount = 1 AFTER the opening hero zoom finishes (or if the user
-  // starts swiping immediately), so Frame 0 of the open animation composes only 1 page (matching
-  // single-page PostDetailScreen) with zero off-screen layout/SQLite/bitmap work during the zoom.
-  var pagerPreloadEnabled by remember(heroController) {
-    mutableStateOf(heroController == null || heroController.phase == HeroPhase.Resting)
+  // Only enable beyondViewportPageCount = 1 AFTER the opening zoom finishes so Frame 0 composes
+  // only 1 page with zero off-screen layout/SQLite/bitmap work during the zoom.
+  var pagerPreloadEnabled by remember(visitController) {
+    mutableStateOf(visitController == null || visitController.phase == VisitPhase.Resting)
   }
-  LaunchedEffect(heroController, pagerState) {
+  LaunchedEffect(visitController, pagerState) {
     if (!pagerPreloadEnabled) {
       snapshotFlow {
-        (heroController == null || heroController.phase == HeroPhase.Resting) &&
+        (visitController == null || visitController.phase == VisitPhase.Resting) &&
           !pagerState.isScrollInProgress
       }.first { it }
       pagerPreloadEnabled = true
     }
   }
 
-  // Sync hero target and hidden Gallery grid scroll ONLY after each swipe settles so the UI thread
-  // stays 100% free during horizontal flings.
+  // Sync hero target and hidden Gallery grid scroll ONLY after each swipe settles.
   LaunchedEffect(pagerState) {
     snapshotFlow { pagerState.settledPage }
       .distinctUntilChanged()
@@ -176,8 +189,34 @@ fun PostDetailPagerScreen(
         val currentPosts = latestPosts
         val idx = page.coerceIn(0, (currentPosts.size - 1).coerceAtLeast(0))
         val summary = currentPosts.getOrNull(idx) ?: return@collect
-        heroController?.syncActiveHero(summary.sha256, mediaFileForSummary(summary))
+        visitController?.syncActiveHero(summary.sha256, mediaFileForSummary(summary))
         latestOnPageChanged(idx, summary)
+      }
+  }
+
+  // Proactively warm Coil memory cache (1600px hero) and in-memory detailCache for N±1 and N±2
+  // ONLY while idle (settled + Resting). Uses collectLatest so starting another swipe cancels
+  // remaining prefetch work immediately.
+  LaunchedEffect(pagerState, revision, visitController) {
+    snapshotFlow {
+      val isIdle = !pagerState.isScrollInProgress &&
+        (visitController == null || visitController.phase == VisitPhase.Resting)
+      if (isIdle) pagerState.settledPage else -1
+    }
+      .distinctUntilChanged()
+      .collectLatest { settledPage ->
+        if (settledPage < 0) return@collectLatest
+        val currentPosts = latestPosts
+        val imageLoader = context.imageLoader
+        for (delta in intArrayOf(1, -1, 2, -2)) {
+          val neighbor = currentPosts.getOrNull(settledPage + delta) ?: continue
+          mediaFileForSummary(neighbor)?.let { file ->
+            imageLoader.enqueue(buildHeroImageRequest(context, file, neighbor.sha256))
+          }
+          if (detailCache[neighbor.sha256] == null) {
+            repository.getPostDetail(neighbor.sha256)?.let { detailCache[neighbor.sha256] = it }
+          }
+        }
       }
   }
 
@@ -192,22 +231,9 @@ fun PostDetailPagerScreen(
     }
   }
 
-  // Draw-phase chrome alpha reader -> ZERO recompositions while animating!
-  val readChromeAlpha: () -> Float = remember(heroController, pagerState) {
-    {
-      val controller = heroController
-      val currentSha = latestPosts.getOrNull(pagerState.currentPage)?.sha256
-      if (controller != null && currentSha != null && controller.activeSha == currentSha) {
-        controller.chromeAlpha
-      } else {
-        1f
-      }
-    }
-  }
-
-  // OS predictive back edge swipe drives 2D finger-follow for the currently visible page!
+  // OS predictive back edge swipe drives 2D rounded-card finger-follow for the currently visible page!
   PredictiveBackHandler(
-    enabled = isTopLayer && heroController != null && !isEditing && !isFullscreen,
+    enabled = isTopLayer && isVisitInteractive && visitController != null && !isEditing && !isFullscreen,
   ) { backEvents ->
     var startTouchX: Float? = null
     var startTouchY: Float? = null
@@ -215,8 +241,8 @@ fun PostDetailPagerScreen(
     val velocityTracker = VelocityTracker()
     val currentSummary = latestPosts.getOrNull(pagerState.currentPage)
     val targetSha = currentSummary?.sha256
-    if (currentSummary != null && heroController?.activeSha != currentSummary.sha256) {
-      heroController?.syncActiveHero(currentSummary.sha256, mediaFileForSummary(currentSummary))
+    if (currentSummary != null && visitController?.activeSha != currentSummary.sha256) {
+      visitController?.syncActiveHero(currentSummary.sha256, mediaFileForSummary(currentSummary))
     }
     try {
       backEvents.collect { ev ->
@@ -227,7 +253,7 @@ fun PostDetailPagerScreen(
         val dx = if (abs(rawDx) > 1f) {
           rawDx * 0.9f
         } else {
-          sign * ev.progress * (heroController?.dismissThresholdPx ?: 600f) * 0.9f
+          sign * ev.progress * (visitController?.dismissThresholdPx ?: 600f) * 0.9f
         }
         val dy = (ev.touchY - baseY) * 0.85f
         val offset = Offset(dx, dy)
@@ -236,28 +262,28 @@ fun PostDetailPagerScreen(
           velocityTracker.addPosition(SystemClock.uptimeMillis(), offset)
         }
         if (targetSha != null) {
-          heroController?.updatePredictiveBack(
+          visitController?.updatePredictiveBack(
             sha256 = targetSha,
             offset = offset,
             progress = ev.progress,
           )
         }
       }
-      if (heroController != null) {
-        heroController.commitDismiss(
+      if (visitController != null) {
+        visitController.startClosing(
           velocity = velocityTracker.calculateVelocity(),
-          onPopRoute = latestOnBack,
+          onClosed = latestOnBack,
         )
       } else {
         latestOnBack()
       }
     } catch (_: CancellationException) {
-      heroController?.cancelDrag()
+      visitController?.cancelDrag()
     }
   }
 
-  BackHandler(enabled = isTopLayer && isEditing) { editingSha = null }
-  BackHandler(enabled = isTopLayer && isFullscreen) { fullscreenFile = null }
+  BackHandler(enabled = isTopLayer && isVisitInteractive && isEditing) { editingSha = null }
+  BackHandler(enabled = isTopLayer && isVisitInteractive && isFullscreen) { fullscreenFile = null }
 
   val currentFullscreenFile = fullscreenFile
   if (currentFullscreenFile != null) {
@@ -279,7 +305,6 @@ fun PostDetailPagerScreen(
               repository.deletePost(pendingDeleteSha)
               val remaining = posts.filterNot { it.sha256 == pendingDeleteSha }
               if (remaining.isEmpty()) {
-                heroController?.clearImmediately()
                 onBack()
               } else {
                 posts = remaining
@@ -318,16 +343,17 @@ fun PostDetailPagerScreen(
   // the current page started at scroll == 0 and the user deliberately swipes downward.
   // Touch-and-hold, horizontal swipes (HorizontalPager), upward scrolls, and mid-page scrolls
   // are never intercepted and pass untouched to child gesture handlers even mid-transition.
-  val pullDownGestureMod = if (!isEditing && !isFullscreen && heroController != null) {
-    Modifier.pointerInput(heroController) {
+  val pullDownGestureMod = if (isVisitInteractive && !isEditing && !isFullscreen && visitController != null) {
+    Modifier.pointerInput(visitController) {
       awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+        if (!visitController.isInteractive) return@awaitEachGesture
         val currentSummary = latestPosts.getOrNull(pagerState.currentPage) ?: return@awaitEachGesture
         val currentSha = currentSummary.sha256
-        val viewportTop = heroController.detailViewportTop ?: 0f
+        val viewportTop = visitController.detailViewportTop ?: 0f
         val startedInViewport = down.position.y >= viewportTop
         val startedAtTop = (pageScrollStates[currentSha]?.value ?: 0) == 0
-        val hitBounds = heroController.displayRect ?: heroController.detailHeroBounds
+        val hitBounds = visitController.heroOverlayRect ?: visitController.detailHeroBounds
         val startedOnHero = hitBounds?.contains(down.position) == true
 
         val touchSlop = viewConfiguration.touchSlop
@@ -348,13 +374,13 @@ fun PostDetailPagerScreen(
           if (!change.pressed) {
             if (!lockedPullDown && startedOnHero) {
               val awayFromBackEdge =
-                down.position.x > heroController.edgeGuardPx &&
-                  down.position.x < (size.width - heroController.edgeGuardPx)
+                down.position.x > visitController.edgeGuardPx &&
+                  down.position.x < (size.width - visitController.edgeGuardPx)
               val isCleanTap =
                 event.type == PointerEventType.Release &&
                   change.changedToUp() &&
                   awayFromBackEdge &&
-                  heroController.phase == HeroPhase.Resting &&
+                  visitController.phase == VisitPhase.Resting &&
                   pagerState.currentPageOffsetFraction == 0f &&
                   hypot(dx, dy) < touchSlop
               if (isCleanTap) {
@@ -376,10 +402,10 @@ fun PostDetailPagerScreen(
                 absY > absX * 1.15f &&
                 abs(pagerState.currentPageOffsetFraction) < 0.02f
               val grabbedOffset = if (isPullDownFromTop) {
-                if (heroController.activeSha != currentSha) {
-                  heroController.syncActiveHero(currentSha, mediaFileForSummary(currentSummary))
+                if (visitController.activeSha != currentSha) {
+                  visitController.syncActiveHero(currentSha, mediaFileForSummary(currentSummary))
                 }
-                heroController.beginDirectDrag(currentSha)
+                visitController.beginDirectDrag(currentSha)
               } else {
                 null
               }
@@ -400,14 +426,14 @@ fun PostDetailPagerScreen(
             val nextX = startOffset.x + (change.position.x - dragOrigin.x)
             val rawY = startOffset.y + (change.position.y - dragOrigin.y)
             val nextY = if (rawY < 0f) rawY * 0.25f else rawY
-            heroController.updateDirectDrag(Offset(nextX, nextY))
+            visitController.updateDirectDrag(Offset(nextX, nextY))
           }
         }
 
         if (lockedPullDown) {
-          heroController.finishDirectDrag(
+          visitController.finishDirectDrag(
             velocity = velocityTracker.calculateVelocity(),
-            onPopRoute = latestOnBack,
+            onClosed = latestOnBack,
           )
         }
       }
@@ -417,146 +443,211 @@ fun PostDetailPagerScreen(
   }
 
   val bgColor = MaterialTheme.colorScheme.background
+  val touchBlockMod = if (isVisitInteractive) Modifier.pointerInput(Unit) {} else Modifier
 
+  // Outer stationary box handles hit-testing in fixed screen coordinates (zero drag feedback jitter)
+  // and immediately becomes pass-through once this visit enters Closing.
   Box(
     modifier = Modifier
       .fillMaxSize()
-      .drawBehind {
-        val a = readChromeAlpha()
-        if (a > 0.001f) {
-          drawRect(color = bgColor, alpha = a)
-        }
-      }
-      // Prevent taps on empty detail space from falling through to the live Gallery underneath.
-      .pointerInput(Unit) {}
+      .then(touchBlockMod)
       .then(pullDownGestureMod),
   ) {
-    Column(modifier = Modifier.fillMaxSize()) {
-      PostDetailTopBar(
-        posts = posts,
-        pagerState = pagerState,
-        repository = repository,
-        revision = revision,
-        detailCache = detailCache,
-        isEditing = isEditing,
-        readChromeAlpha = readChromeAlpha,
-        onBackClick = {
-          if (isEditing) {
-            editingSha = null
-          } else if (heroController != null) {
-            val currentSummary = posts.getOrNull(pagerState.currentPage)
-            if (currentSummary != null && heroController.activeSha != currentSummary.sha256) {
-              heroController.syncActiveHero(currentSummary.sha256, mediaFileForSummary(currentSummary))
-            }
-            heroController.commitDismiss(onPopRoute = onBack)
+    // Layer A: Fixed screen-space opaque rounded card clip for ALL animated phases (Opening,
+    // Dragging, SnappingBack, Closing). Uses live 4-corner display/window radii and hosts BOTH
+    // Layer B (page content) and VisitHeroOverlay so the hero inherits the exact rounded outline.
+    Box(
+      modifier = Modifier
+        .fillMaxSize()
+        .graphicsLayer {
+          val controller = visitController ?: return@graphicsLayer
+          val clipRect = controller.containerClipRect
+          if (clipRect != null) {
+            shape = RoundedRectClipShape(clipRect, controller.containerCornerRadiiPx)
+            clip = true
+            shadowElevation = controller.containerElevationDp.toPx()
           } else {
-            onBack()
+            shape = RectangleShape
+            clip = false
+            shadowElevation = 0f
           }
-        },
-        onFullscreenClick = {
-          posts.getOrNull(pagerState.currentPage)?.let { summary ->
-            mediaFileForSummary(summary)?.let { fullscreenFile = it }
-          }
-        },
-        onShareClick = { detail ->
-          val file = if (detail.extension.isNotEmpty()) {
-            repository.mediaFileFor(detail.sha256, detail.extension)
-          } else {
-            null
-          }
-          if (file != null) {
-            shareVaultImage(context, file, detail.mimeType)
-          }
-        },
-        onToggleEditClick = { detail ->
-          if (editingSha == detail.sha256) {
-            editingSha = null
-          } else {
-            editTags = detail.tags
-            editTagInput = ""
-            editTagSuggestions = emptyList()
-            editSources = detail.sources
-            editSourceInput = ""
-            editNote = detail.note.orEmpty()
-            editingSha = detail.sha256
-          }
-        },
-        onDeleteClick = { detail -> deleteTargetSha = detail.sha256 },
-      )
-
-      HorizontalPager(
-        state = pagerState,
-        beyondViewportPageCount = if (pagerPreloadEnabled) 1 else 0,
-        key = { posts[it].sha256 },
-        userScrollEnabled = !isEditing && !isFullscreen,
+        }
+        .background(bgColor),
+    ) {
+      // Layer B: Detail page content transformed 1:1 with the hero image across EVERY phase
+      // (Opening, Dragging, SnappingBack, and Closing) using TransformOrigin(0f, 0f).
+      Box(
         modifier = Modifier
-          .weight(1f)
-          .fillMaxWidth()
-          .onGloballyPositioned { coords ->
-            heroController?.registerDetailViewportTop(coords)
+          .fillMaxSize()
+          .graphicsLayer {
+            val controller = visitController ?: return@graphicsLayer
+            val pt = controller.pageTransform
+            transformOrigin = TransformOrigin(0f, 0f)
+            scaleX = pt.scale
+            scaleY = pt.scale
+            translationX = pt.translationX
+            translationY = pt.translationY
           },
-      ) { page ->
-        val summary = posts[page]
-        val isPageEditing = editingSha == summary.sha256
-        PostDetailPageBody(
-          pageIndex = page,
-          pagerState = pagerState,
-          summary = summary,
-          repository = repository,
-          revision = revision,
-          detailCache = detailCache,
-          isEditing = isPageEditing,
-          editTags = if (isPageEditing) editTags else emptyList(),
-          editTagInput = if (isPageEditing) editTagInput else "",
-          editTagSuggestions = if (isPageEditing) editTagSuggestions else emptyList(),
-          editSources = if (isPageEditing) editSources else emptyList(),
-          editSourceInput = if (isPageEditing) editSourceInput else "",
-          editNote = if (isPageEditing) editNote else "",
-          readChromeAlpha = readChromeAlpha,
-          onRegisterScrollState = { sha, state -> pageScrollStates[sha] = state },
-          onUnregisterScrollState = { sha, state ->
-            if (pageScrollStates[sha] === state) pageScrollStates.remove(sha)
-          },
-          onTagClick = onTagClick,
-          onTagInputChange = { next ->
-            if (next.endsWith(" ") && !next.trimEnd().endsWith(":")) {
-              commitEditTags(next)
-            } else {
-              editTagInput = next
-            }
-          },
-          onCommitTags = { commitEditTags() },
-          onSelectTagSuggestion = { t ->
-            editTagInput = ""
-            editTagSuggestions = emptyList()
-            editTags = (editTags + t).distinctBy { it.id }
-          },
-          onRemoveTag = { t -> editTags = editTags.filterNot { it.id == t.id } },
-          onSourceInputChange = { editSourceInput = it },
-          onAddSource = { commitEditSource() },
-          onRemoveSource = { s -> editSources = editSources - s },
-          onNoteChange = { editNote = it },
-          onCancelEdit = { editingSha = null },
-          onSaveEdit = { detailToSave ->
-            val pendingTagText = editTagInput
-            editTagInput = ""
-            commitEditSource()
-            scope.launch {
-              val extra = parseTagInputs(pendingTagText).map { repository.resolveOrCreateTag(it) }
-              val finalTags = (editTags + extra).distinctBy { it.id }
-              editTags = finalTags
-              repository.updatePostMetadata(
-                sha256 = detailToSave.sha256,
-                newTags = finalTags,
-                newSources = editSources,
-                newNote = editNote,
-              )
-              editingSha = null
-            }
-          },
-        )
+      ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+          PostDetailTopBar(
+            posts = posts,
+            pagerState = pagerState,
+            repository = repository,
+            revision = revision,
+            detailCache = detailCache,
+            isEditing = isEditing,
+            onBackClick = {
+              if (!isVisitInteractive) return@PostDetailTopBar
+              if (isEditing) {
+                editingSha = null
+              } else if (visitController != null) {
+                val currentSummary = posts.getOrNull(pagerState.currentPage)
+                if (currentSummary != null && visitController.activeSha != currentSummary.sha256) {
+                  visitController.syncActiveHero(currentSummary.sha256, mediaFileForSummary(currentSummary))
+                }
+                visitController.startClosing(onClosed = onBack)
+              } else {
+                onBack()
+              }
+            },
+            onFullscreenClick = {
+              if (!isVisitInteractive) return@PostDetailTopBar
+              posts.getOrNull(pagerState.currentPage)?.let { summary ->
+                mediaFileForSummary(summary)?.let { fullscreenFile = it }
+              }
+            },
+            onShareClick = { detail ->
+              if (!isVisitInteractive) return@PostDetailTopBar
+              val file = if (detail.extension.isNotEmpty()) {
+                repository.mediaFileFor(detail.sha256, detail.extension)
+              } else {
+                null
+              }
+              if (file != null) {
+                shareVaultImage(context, file, detail.mimeType)
+              }
+            },
+            onToggleEditClick = { detail ->
+              if (!isVisitInteractive) return@PostDetailTopBar
+              if (editingSha == detail.sha256) {
+                editingSha = null
+              } else {
+                editTags = detail.tags
+                editTagInput = ""
+                editTagSuggestions = emptyList()
+                editSources = detail.sources
+                editSourceInput = ""
+                editNote = detail.note.orEmpty()
+                editingSha = detail.sha256
+              }
+            },
+            onDeleteClick = { detail ->
+              if (isVisitInteractive) deleteTargetSha = detail.sha256
+            },
+          )
+
+          HorizontalPager(
+            state = pagerState,
+            beyondViewportPageCount = if (pagerPreloadEnabled) 1 else 0,
+            key = { posts[it].sha256 },
+            userScrollEnabled = isVisitInteractive && !isEditing && !isFullscreen,
+            modifier = Modifier
+              .weight(1f)
+              .fillMaxWidth()
+              .onGloballyPositioned { coords ->
+                visitController?.registerDetailViewportTop(coords)
+              },
+          ) { page ->
+            val summary = posts[page]
+            val isPageEditing = editingSha == summary.sha256
+            PostDetailPageBody(
+              pageIndex = page,
+              pagerState = pagerState,
+              summary = summary,
+              repository = repository,
+              revision = revision,
+              detailCache = detailCache,
+              isEditing = isPageEditing,
+              editTags = if (isPageEditing) editTags else emptyList(),
+              editTagInput = if (isPageEditing) editTagInput else "",
+              editTagSuggestions = if (isPageEditing) editTagSuggestions else emptyList(),
+              editSources = if (isPageEditing) editSources else emptyList(),
+              editSourceInput = if (isPageEditing) editSourceInput else "",
+              editNote = if (isPageEditing) editNote else "",
+              onRegisterScrollState = { sha, state -> pageScrollStates[sha] = state },
+              onUnregisterScrollState = { sha, state ->
+                if (pageScrollStates[sha] === state) pageScrollStates.remove(sha)
+              },
+              onTagClick = onTagClick,
+              onTagInputChange = { next ->
+                if (next.endsWith(" ") && !next.trimEnd().endsWith(":")) {
+                  commitEditTags(next)
+                } else {
+                  editTagInput = next
+                }
+              },
+              onCommitTags = { commitEditTags() },
+              onSelectTagSuggestion = { t ->
+                editTagInput = ""
+                editTagSuggestions = emptyList()
+                editTags = (editTags + t).distinctBy { it.id }
+              },
+              onRemoveTag = { t -> editTags = editTags.filterNot { it.id == t.id } },
+              onSourceInputChange = { editSourceInput = it },
+              onAddSource = { commitEditSource() },
+              onRemoveSource = { s -> editSources = editSources - s },
+              onNoteChange = { editNote = it },
+              onCancelEdit = { editingSha = null },
+              onSaveEdit = { detailToSave ->
+                val pendingTagText = editTagInput
+                editTagInput = ""
+                commitEditSource()
+                scope.launch {
+                  val extra = parseTagInputs(pendingTagText).map { repository.resolveOrCreateTag(it) }
+                  val finalTags = (editTags + extra).distinctBy { it.id }
+                  editTags = finalTags
+                  repository.updatePostMetadata(
+                    sha256 = detailToSave.sha256,
+                    newTags = finalTags,
+                    newSources = editSources,
+                    newNote = editNote,
+                  )
+                  editingSha = null
+                }
+              },
+            )
+          }
+        }
+      }
+
+      if (visitController != null) {
+        VisitHeroOverlay(controller = visitController)
       }
     }
+  }
+}
+
+private class RoundedRectClipShape(
+  private val rect: Rect,
+  private val corners: ScreenCornerRadiiPx,
+) : Shape {
+  override fun createOutline(
+    size: Size,
+    layoutDirection: LayoutDirection,
+    density: Density,
+  ): Outline = if (corners.maxRadius > 0.5f) {
+    Outline.Rounded(
+      RoundRect(
+        rect = rect,
+        topLeft = CornerRadius(corners.topLeft, corners.topLeft),
+        topRight = CornerRadius(corners.topRight, corners.topRight),
+        bottomRight = CornerRadius(corners.bottomRight, corners.bottomRight),
+        bottomLeft = CornerRadius(corners.bottomLeft, corners.bottomLeft),
+      ),
+    )
+  } else {
+    Outline.Rectangle(rect)
   }
 }
 
@@ -573,7 +664,6 @@ private fun PostDetailTopBar(
   revision: Long,
   detailCache: MutableMap<String, PostDetail>,
   isEditing: Boolean,
-  readChromeAlpha: () -> Float,
   onBackClick: () -> Unit,
   onFullscreenClick: () -> Unit,
   onShareClick: (PostDetail) -> Unit,
@@ -595,7 +685,6 @@ private fun PostDetailTopBar(
   }
 
   TopAppBar(
-    modifier = Modifier.graphicsLayer { alpha = readChromeAlpha() },
     colors = TopAppBarDefaults.topAppBarColors(
       containerColor = Color.Transparent,
     ),
@@ -662,7 +751,6 @@ private fun PostDetailPageBody(
   editSources: List<String>,
   editSourceInput: String,
   editNote: String,
-  readChromeAlpha: () -> Float,
   onRegisterScrollState: (String, ScrollState) -> Unit,
   onUnregisterScrollState: (String, ScrollState) -> Unit,
   onTagClick: (TagEntity) -> Unit,
@@ -678,17 +766,20 @@ private fun PostDetailPageBody(
   onSaveEdit: (PostDetail) -> Unit,
 ) {
   val context = LocalContext.current
-  val heroController = LocalHeroTransitionController.current
+  val visitController = LocalDetailVisitController.current
   val scrollState = rememberScrollState()
 
-  // Defer off-screen prefetch hydration (1600px decode + SQLite + metadata layout) until the
-  // opening zoom AND horizontal swipe finish — OR immediately if this page is the active page.
+  // Hydrate immediately when this page is active, already warmed in detailCache (0ms RAM hit from
+  // N±2 prefetch -> zero metadata pop-in while swiping), or when idle. Only cold off-screen
+  // neighbors defer until the opening zoom / scroll settles.
   var hydrated by remember(summary.sha256) {
     mutableStateOf(
       pagerState.currentPage == pageIndex ||
-        (!pagerState.isScrollInProgress && (heroController == null || heroController.phase == HeroPhase.Resting)),
+        detailCache[summary.sha256] != null ||
+        (!pagerState.isScrollInProgress && (visitController == null || visitController.phase == VisitPhase.Resting)),
     )
   }
+
   var post by remember(summary.sha256, revision) {
     mutableStateOf(detailCache[summary.sha256])
   }
@@ -698,11 +789,11 @@ private fun PostDetailPageBody(
     onDispose { onUnregisterScrollState(summary.sha256, scrollState) }
   }
 
-  LaunchedEffect(summary.sha256, pageIndex, heroController) {
+  LaunchedEffect(summary.sha256, pageIndex, visitController) {
     if (!hydrated) {
       snapshotFlow {
         pagerState.currentPage == pageIndex ||
-          (!pagerState.isScrollInProgress && (heroController == null || heroController.phase == HeroPhase.Resting))
+          (!pagerState.isScrollInProgress && (visitController == null || visitController.phase == VisitPhase.Resting))
       }.first { it }
       hydrated = true
     }
@@ -729,9 +820,6 @@ private fun PostDetailPageBody(
   val mediaFile = remember(summary.sha256, effectiveExt) {
     if (effectiveExt.isNotEmpty()) repository.mediaFileFor(summary.sha256, effectiveExt) else null
   }
-  // While off-screen during an active swipe, use only the already-cached 512px thumbnail (0ms).
-  // Once settled (or when this page enters view), upgrade cleanly to the 1600px hero request
-  // (which shares the thumbnail memory cache key as its placeholder -> zero flash).
   val heroImageRequest = remember(mediaFile, summary.sha256, hydrated) {
     mediaFile?.let { file ->
       if (hydrated) {
@@ -746,7 +834,7 @@ private fun PostDetailPageBody(
     modifier = Modifier
       .fillMaxSize()
       .imePadding()
-      .verticalScroll(scrollState),
+      .verticalScroll(scrollState, enabled = visitController?.isInteractive != false),
   ) {
     PostDetailHeroImage(
       sha256 = summary.sha256,
@@ -759,7 +847,6 @@ private fun PostDetailPageBody(
       Column(
         modifier = Modifier
           .fillMaxWidth()
-          .graphicsLayer { alpha = readChromeAlpha() }
           .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
       ) {
