@@ -117,6 +117,7 @@ fun PostDetailPagerScreen(
   onBack: () -> Unit,
   onTagClick: (TagEntity) -> Unit,
   onCurrentPageChanged: (index: Int, post: PostSummary) -> Unit = { _, _ -> },
+  onSubModeChanged: (Boolean) -> Unit = {},
 ) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
@@ -139,6 +140,16 @@ fun PostDetailPagerScreen(
   var editingSha by remember { mutableStateOf<String?>(null) }
   var fullscreenFile by remember { mutableStateOf<File?>(null) }
   var deleteTargetSha by remember { mutableStateOf<String?>(null) }
+
+  fun setEditing(sha: String?) {
+    editingSha = sha
+    onSubModeChanged(sha != null || fullscreenFile != null)
+  }
+
+  fun setFullscreen(file: File?) {
+    fullscreenFile = file
+    onSubModeChanged(editingSha != null || file != null)
+  }
 
   val isEditing = editingSha != null
   val isFullscreen = fullscreenFile != null
@@ -282,12 +293,12 @@ fun PostDetailPagerScreen(
     }
   }
 
-  BackHandler(enabled = isTopLayer && isVisitInteractive && isEditing) { editingSha = null }
-  BackHandler(enabled = isTopLayer && isVisitInteractive && isFullscreen) { fullscreenFile = null }
+  BackHandler(enabled = isTopLayer && isVisitInteractive && isEditing) { setEditing(null) }
+  BackHandler(enabled = isTopLayer && isVisitInteractive && isFullscreen) { setFullscreen(null) }
 
   val currentFullscreenFile = fullscreenFile
   if (currentFullscreenFile != null) {
-    FullscreenZoomableImage(file = currentFullscreenFile, onExit = { fullscreenFile = null })
+    FullscreenZoomableImage(file = currentFullscreenFile, onExit = { setFullscreen(null) })
     return
   }
 
@@ -384,7 +395,7 @@ fun PostDetailPagerScreen(
                   pagerState.currentPageOffsetFraction == 0f &&
                   hypot(dx, dy) < touchSlop
               if (isCleanTap) {
-                mediaFileForSummary(currentSummary)?.let { fullscreenFile = it }
+                mediaFileForSummary(currentSummary)?.let { setFullscreen(it) }
               }
             }
             break
@@ -500,7 +511,7 @@ fun PostDetailPagerScreen(
             onBackClick = {
               if (!isVisitInteractive) return@PostDetailTopBar
               if (isEditing) {
-                editingSha = null
+                setEditing(null)
               } else if (visitController != null) {
                 val currentSummary = posts.getOrNull(pagerState.currentPage)
                 if (currentSummary != null && visitController.activeSha != currentSummary.sha256) {
@@ -514,7 +525,7 @@ fun PostDetailPagerScreen(
             onFullscreenClick = {
               if (!isVisitInteractive) return@PostDetailTopBar
               posts.getOrNull(pagerState.currentPage)?.let { summary ->
-                mediaFileForSummary(summary)?.let { fullscreenFile = it }
+                mediaFileForSummary(summary)?.let { setFullscreen(it) }
               }
             },
             onShareClick = { detail ->
@@ -531,7 +542,7 @@ fun PostDetailPagerScreen(
             onToggleEditClick = { detail ->
               if (!isVisitInteractive) return@PostDetailTopBar
               if (editingSha == detail.sha256) {
-                editingSha = null
+                setEditing(null)
               } else {
                 editTags = detail.tags
                 editTagInput = ""
@@ -539,7 +550,7 @@ fun PostDetailPagerScreen(
                 editSources = detail.sources
                 editSourceInput = ""
                 editNote = detail.note.orEmpty()
-                editingSha = detail.sha256
+                setEditing(detail.sha256)
               }
             },
             onDeleteClick = { detail ->
@@ -598,7 +609,7 @@ fun PostDetailPagerScreen(
               onAddSource = { commitEditSource() },
               onRemoveSource = { s -> editSources = editSources - s },
               onNoteChange = { editNote = it },
-              onCancelEdit = { editingSha = null },
+              onCancelEdit = { setEditing(null) },
               onSaveEdit = { detailToSave ->
                 val pendingTagText = editTagInput
                 editTagInput = ""
@@ -613,7 +624,7 @@ fun PostDetailPagerScreen(
                     newSources = editSources,
                     newNote = editNote,
                   )
-                  editingSha = null
+                  setEditing(null)
                 }
               },
             )
@@ -892,6 +903,7 @@ fun PostDetailScreen(
   repository: VaultRepository,
   onBack: () -> Unit,
   onTagClick: (TagEntity) -> Unit,
+  onSubModeChanged: (Boolean) -> Unit = {},
 ) {
   var loaded by remember(sha256) { mutableStateOf<PostDetail?>(null) }
   var hasChecked by remember(sha256) { mutableStateOf(false) }
@@ -942,6 +954,7 @@ fun PostDetailScreen(
       repository = repository,
       onBack = onBack,
       onTagClick = onTagClick,
+      onSubModeChanged = onSubModeChanged,
     )
   }
 }

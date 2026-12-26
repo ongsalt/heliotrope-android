@@ -205,6 +205,7 @@ class DetailVisitController(
   private val initialContainerRect: Rect? = null,
   private val initialCorners: ScreenCornerRadiiPx = ScreenCornerRadiiPx.Zero,
   private val initialHeroVelocity: Rect = Rect.Zero,
+  private val onStartClosing: () -> Unit = {},
 ) {
   var activeSha by mutableStateOf(initialSha)
     private set
@@ -540,10 +541,18 @@ class DetailVisitController(
     }
     val fraction = if (forcedProgress != null) maxOf(manualFraction, forcedProgress) else manualFraction
     val scale = lerp(1f, 0.72f, fraction)
-    val pivot = restingHero.center
+    val rootSize = cellRegistry.rootSize()
+    // Anchor drag scaling around the visible center of the hero so images taller than the window
+    // (e.g. in split-screen) don't pivot off the bottom edge of the screen.
+    val pivot = if (rootSize != null) {
+      val visTop = restingHero.top.coerceIn(0f, rootSize.height)
+      val visBottom = restingHero.bottom.coerceIn(visTop, rootSize.height)
+      Offset(restingHero.center.x, (visTop + visBottom) * 0.5f)
+    } else {
+      restingHero.center
+    }
 
     liveHeroRect = scaleAndTranslateRect(restingHero, pivot, scale, offset)
-    val rootSize = cellRegistry.rootSize()
     liveContainerRect = if (rootSize != null) {
       scaleAndTranslateRect(Rect(0f, 0f, rootSize.width, rootSize.height), pivot, scale, offset)
     } else {
@@ -654,6 +663,8 @@ class DetailVisitController(
 
     cancelJobs()
     phase = VisitPhase.Closing
+    // Notify owner synchronously on Frame 0 so Back ownership hands off with zero delay.
+    onStartClosing()
 
     val startVisible = startHeroRect != null &&
       startHeroRect.width > 0f &&

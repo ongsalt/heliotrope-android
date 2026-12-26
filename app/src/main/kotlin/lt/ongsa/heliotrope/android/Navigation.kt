@@ -6,6 +6,7 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -76,75 +77,97 @@ private sealed interface NavLayer {
   ) : NavLayer
 }
 
+/**
+ * Synchronous lifecycle wrapper for a [NavLayer] in [MainNavigation.stack].
+ * Separating [isClosing] from visual removal ensures rapid Back gestures immediately hand off
+ * Back & gesture ownership to the next non-closing layer on Frame 0 (exact 1:1 Back count; see
+ * `docs/navigation-state-machine.md`).
+ */
+@Stable
+private class NavLayerEntry(val layer: NavLayer) {
+  val id: Long get() = layer.id
+  var isClosing by mutableStateOf(false)
+  var hasInteractiveChild by mutableStateOf(false)
+}
+
 @Composable
 fun MainNavigation(
   app: HeliotropeApp,
   incomingShare: IncomingSharePayload?,
   onConsumeIncomingShare: () -> Unit,
 ) {
-  val stack = remember { mutableStateListOf<NavLayer>(NavLayer.Gallery()) }
+  val stack = remember { mutableStateListOf(NavLayerEntry(NavLayer.Gallery())) }
   var activeShareForImport by remember { mutableStateOf<IncomingSharePayload?>(null) }
 
-  fun popLayer(layerId: Long) {
+  fun pushLayer(layer: NavLayer) {
+    stack.add(NavLayerEntry(layer))
+  }
+
+  fun removeLayer(layerId: Long) {
     if (stack.size <= 1) return
     val idx = stack.indexOfLast { it.id == layerId }
     if (idx > 0) stack.removeAt(idx)
   }
 
   fun pushTagSearch(tag: TagEntity) {
-    stack.add(NavLayer.Gallery(initialFilters = listOf(SearchFilter.ByTag(tag))))
+    pushLayer(NavLayer.Gallery(initialFilters = listOf(SearchFilter.ByTag(tag))))
   }
 
   LaunchedEffect(incomingShare?.id) {
     val payload = incomingShare ?: return@LaunchedEffect
     activeShareForImport = payload
     onConsumeIncomingShare()
-    if (stack.lastOrNull() is NavLayer.Import) {
-      stack.removeAt(stack.lastIndex)
+    val topActive = stack.lastOrNull { !it.isClosing }
+    if (topActive != null && topActive.layer is NavLayer.Import) {
+      stack.remove(topActive)
     }
-    stack.add(NavLayer.Import(sessionId = payload.id))
+    pushLayer(NavLayer.Import(sessionId = payload.id))
   }
 
+  // Synchronous Back & gesture owner: highest non-closing layer in stack (zero LaunchedEffect lag).
+  val topActiveLayerId = stack.lastOrNull { !it.isClosing }?.id
+
   Box(modifier = Modifier.fillMaxSize()) {
-    stack.forEachIndexed { index, layer ->
-      val isTopLayer = index == stack.lastIndex
-      key(layer.id) {
-        when (layer) {
+    stack.forEachIndexed { index, entry ->
+      val isTopActiveLayer = entry.id == topActiveLayerId
+      key(entry.id) {
+        when (val layer = entry.layer) {
           is NavLayer.Gallery -> {
             if (index == 0) {
               GalleryLayerHost(
                 app = app,
                 initialFilters = layer.initialFilters,
-                isTopLayer = isTopLayer,
+                isTopLayer = isTopActiveLayer,
                 onBackLayer = null,
+                onSyncInteractiveDetail = { entry.hasInteractiveChild = it },
                 onPushTagSearch = ::pushTagSearch,
                 onOpenImport = {
                   activeShareForImport = null
-                  stack.add(NavLayer.Import(sessionId = System.nanoTime()))
+                  pushLayer(NavLayer.Import(sessionId = System.nanoTime()))
                 },
-                onOpenTags = { stack.add(NavLayer.Tags()) },
-                onOpenVaultSettings = { stack.add(NavLayer.VaultSettings()) },
+                onOpenTags = { pushLayer(NavLayer.Tags()) },
+                onOpenVaultSettings = { pushLayer(NavLayer.VaultSettings()) },
               )
             } else {
-              var hasDetailOpen by remember { mutableStateOf(false) }
               PushLayerContainer(
-                isTopLayer = isTopLayer,
-                childHandlesBack = hasDetailOpen,
-                onPopped = { popLayer(layer.id) },
+                isTopLayer = isTopActiveLayer,
+                childHandlesBack = entry.hasInteractiveChild,
+                onStartClosing = { entry.isClosing = true },
+                onPopped = { removeLayer(entry.id) },
               ) { requestPop ->
                 GalleryLayerHost(
                   app = app,
                   initialFilters = layer.initialFilters,
-                  isTopLayer = isTopLayer,
+                  isTopLayer = isTopActiveLayer,
                   onBackLayer = requestPop,
-                  onDetailOpenChanged = { hasDetailOpen = it },
+                  onSyncInteractiveDetail = { entry.hasInteractiveChild = it },
                   onPushTagSearch = ::pushTagSearch,
                   onOpenImport = {
                     activeShareForImport = null
-                    stack.add(NavLayer.Import(sessionId = System.nanoTime()))
+                    pushLayer(NavLayer.Import(sessionId = System.nanoTime()))
                   },
-                  onOpenTags = { stack.add(NavLayer.Tags()) },
-                  onOpenVaultSettings = { stack.add(NavLayer.VaultSettings()) },
+                  onOpenTags = { pushLayer(NavLayer.Tags()) },
+                  onOpenVaultSettings = { pushLayer(NavLayer.VaultSettings()) },
                 )
               }
             }
@@ -152,11 +175,12 @@ fun MainNavigation(
 
           is NavLayer.Import -> {
             PushLayerContainer(
-              isTopLayer = isTopLayer,
+              isTopLayer = isTopActiveLayer,
               childHandlesBack = false,
+              onStartClosing = { entry.isClosing = true },
               onPopped = {
                 activeShareForImport = null
-                popLayer(layer.id)
+                removeLayer(entry.id)
               },
             ) { requestPop ->
               ImportScreen(
@@ -167,9 +191,9 @@ fun MainNavigation(
                 onBack = requestPop,
                 onSaved = { savedShas ->
                   activeShareForImport = null
-                  popLayer(layer.id)
+                  removeLayer(entry.id)
                   if (savedShas.size == 1) {
-                    stack.add(NavLayer.StandalonePost(sha256 = savedShas.first()))
+                    pushLayer(NavLayer.StandalonePost(sha256 = savedShas.first()))
                   }
                 },
               )
@@ -178,9 +202,10 @@ fun MainNavigation(
 
           is NavLayer.Tags -> {
             PushLayerContainer(
-              isTopLayer = isTopLayer,
+              isTopLayer = isTopActiveLayer,
               childHandlesBack = false,
-              onPopped = { popLayer(layer.id) },
+              onStartClosing = { entry.isClosing = true },
+              onPopped = { removeLayer(entry.id) },
             ) { requestPop ->
               TagsScreen(
                 repository = app.vaultRepository,
@@ -192,9 +217,10 @@ fun MainNavigation(
 
           is NavLayer.VaultSettings -> {
             PushLayerContainer(
-              isTopLayer = isTopLayer,
+              isTopLayer = isTopActiveLayer,
               childHandlesBack = false,
-              onPopped = { popLayer(layer.id) },
+              onStartClosing = { entry.isClosing = true },
+              onPopped = { removeLayer(entry.id) },
             ) { requestPop ->
               VaultSettingsScreen(
                 repository = app.vaultRepository,
@@ -208,16 +234,18 @@ fun MainNavigation(
 
           is NavLayer.StandalonePost -> {
             PushLayerContainer(
-              isTopLayer = isTopLayer,
-              childHandlesBack = false,
-              onPopped = { popLayer(layer.id) },
+              isTopLayer = isTopActiveLayer,
+              childHandlesBack = entry.hasInteractiveChild,
+              onStartClosing = { entry.isClosing = true },
+              onPopped = { removeLayer(entry.id) },
             ) { requestPop ->
               PostDetailScreen(
                 sha256 = layer.sha256,
-                isTopLayer = isTopLayer,
+                isTopLayer = isTopActiveLayer,
                 repository = app.vaultRepository,
                 onBack = requestPop,
                 onTagClick = ::pushTagSearch,
+                onSubModeChanged = { entry.hasInteractiveChild = it },
               )
             }
           }
@@ -239,7 +267,7 @@ private fun GalleryLayerHost(
   initialFilters: List<SearchFilter>,
   isTopLayer: Boolean,
   onBackLayer: (() -> Unit)?,
-  onDetailOpenChanged: (Boolean) -> Unit = {},
+  onSyncInteractiveDetail: (Boolean) -> Unit = {},
   onPushTagSearch: (TagEntity) -> Unit,
   onOpenImport: () -> Unit,
   onOpenTags: () -> Unit,
@@ -262,8 +290,9 @@ private fun GalleryLayerHost(
   var activeFilters by remember { mutableStateOf(initialFilters) }
 
   val topInteractiveVisitId = detailVisits.lastOrNull { it.controller.isInteractive }?.id
-  LaunchedEffect(topInteractiveVisitId != null) {
-    onDetailOpenChanged(topInteractiveVisitId != null)
+
+  fun syncHasInteractiveDetail() {
+    onSyncInteractiveDetail(detailVisits.any { it.controller.isInteractive })
   }
 
   // Keep active tag filter chips fresh whenever a tag is renamed, re-namespaced, or deleted.
@@ -282,6 +311,7 @@ private fun GalleryLayerHost(
     visit.controller.cancelAll()
     detailVisits.removeAll { it.id == visit.id }
     cellRegistry.activeVisits.remove(visit.controller)
+    syncHasInteractiveDetail()
   }
 
   CompositionLocalProvider(LocalGalleryCellRegistry provides cellRegistry) {
@@ -331,6 +361,7 @@ private fun GalleryLayerHost(
             initialContainerRect = startContainerRect,
             initialCorners = startCorners,
             initialHeroVelocity = startVelocity,
+            onStartClosing = { syncHasInteractiveDetail() },
           )
           cellRegistry.activeVisits.add(controller)
           detailVisits.add(
@@ -341,6 +372,7 @@ private fun GalleryLayerHost(
               controller = controller,
             ),
           )
+          syncHasInteractiveDetail()
         },
         onOpenImport = onOpenImport,
         onOpenTags = onOpenTags,

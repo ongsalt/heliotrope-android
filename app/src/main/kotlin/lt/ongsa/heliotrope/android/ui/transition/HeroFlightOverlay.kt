@@ -64,13 +64,16 @@ private fun HeroFlightCard(
     buildHeroImageRequest(context, mediaFile, sha256)
   }
 
+  // Report the parent viewport size so Compose never clamps & auto-centers oversized heroes
+  // (e.g. tall portrait images taller than a split-screen window), while measuring the inner
+  // AsyncImage at exact unclipped `Constraints.fixed(w, h)`!
   Box(
-    modifier = Modifier.layout { measurable, _ ->
+    modifier = Modifier.layout { measurable, constraints ->
       val rect = readRect()
       val w = rect?.width?.roundToInt()?.coerceAtLeast(0) ?: 0
       val h = rect?.height?.roundToInt()?.coerceAtLeast(0) ?: 0
       val placeable = measurable.measure(Constraints.fixed(w, h))
-      layout(w, h) {
+      layout(constraints.maxWidth, constraints.maxHeight) {
         if (rect != null && w > 0 && h > 0) {
           placeable.place(rect.left.roundToInt(), rect.top.roundToInt())
         }

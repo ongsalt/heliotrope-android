@@ -31,19 +31,30 @@ import kotlin.math.abs
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
+enum class PushLayerPhase {
+  Entering,
+  Resting,
+  Dragging,
+  SnappingBack,
+  Closing,
+}
+
 /**
  * Full-page horizontal slide container for pushed stack layers (e.g., tag-filtered Gallery on top
  * of PostDetail, or Import / Tags / Vault Settings).
  *
+ * Implements the `PushLayer` state machine documented in `docs/navigation-state-machine.md`:
  * - Pure opaque slide (no alpha fade) using the same spring physics as the hero zoom transition.
- * - Tracks 1:1 horizontal finger position for BOTH full-page swipe dismiss (swipe left or right
- *   from anywhere on the page) AND Android OS predictive back (`BackEventCompat.touchX`).
- * - Fully interruptible with preserved finger fling velocity and zero per-frame recomposition.
+ * - Synchronous logical pop on Frame 0 (`onStartClosing`) so rapid Back spamming immediately
+ *   hands Back ownership to the next active layer underneath with zero dead window.
+ * - Strict directional mid-air drag: only a deliberate rightward swipe grabs `Entering` or
+ *   `SnappingBack`; vertical scroll, leftward drags, and touch-and-hold pass untouched to children.
  */
 @Composable
 fun PushLayerContainer(
   isTopLayer: Boolean,
   childHandlesBack: Boolean,
+  onStartClosing: () -> Unit,
   onPopped: () -> Unit,
   content: @Composable (requestAnimatedPop: () -> Unit) -> Unit,
 ) {
@@ -57,13 +68,14 @@ fun PushLayerContainer(
     val offsetXAnim = remember { Animatable(widthPx) }
     var liveOffsetX by remember { mutableStateOf<Float?>(null) }
     var activeJob by remember { mutableStateOf<Job?>(null) }
-    var isPopping by remember { mutableStateOf(false) }
+    var phase by remember { mutableStateOf(PushLayerPhase.Entering) }
 
     fun currentOffsetX(): Float = liveOffsetX ?: offsetXAnim.value
 
     fun animateToRest(velocityX: Float = 0f) {
+      if (phase == PushLayerPhase.Closing) return
       val start = currentOffsetX()
-      isPopping = false
+      phase = PushLayerPhase.SnappingBack
       liveOffsetX = start
       activeJob?.cancel()
       activeJob = scope.launch {
@@ -74,13 +86,20 @@ fun PushLayerContainer(
           animationSpec = PageSlideEnterSpring,
           initialVelocity = velocityX.coerceIn(-maxVelocityPx, maxVelocityPx),
         )
+        if (phase == PushLayerPhase.SnappingBack) {
+          phase = PushLayerPhase.Resting
+        }
         activeJob = null
       }
     }
 
     fun commitPop(targetSign: Float = 1f, velocityX: Float = 0f) {
-      if (isPopping) return
-      isPopping = true
+      if (phase == PushLayerPhase.Closing) return
+      // Mark logically closed SYNCHRONOUSLY on Frame 0 so Back & gesture ownership hands off
+      // immediately to the next active layer underneath while this layer slides out visually.
+      phase = PushLayerPhase.Closing
+      onStartClosing()
+
       val start = currentOffsetX()
       val targetX = targetSign * widthPx
       liveOffsetX = start
@@ -102,12 +121,16 @@ fun PushLayerContainer(
         targetValue = 0f,
         animationSpec = PageSlideEnterSpring,
       )
+      if (phase == PushLayerPhase.Entering) {
+        phase = PushLayerPhase.Resting
+      }
     }
 
-    val canSwipePage = isTopLayer && !childHandlesBack && !isPopping
+    val isInteractive = phase != PushLayerPhase.Closing
+    val canHandleBackAndSwipe = isTopLayer && !childHandlesBack && isInteractive
 
     // OS predictive back tracks actual finger X position (1:1, NOT ev.progress!) with velocity.
-    PredictiveBackHandler(enabled = canSwipePage) { backEvents ->
+    PredictiveBackHandler(enabled = canHandleBackAndSwipe) { backEvents ->
       var startTouchX: Float? = null
       var lastDx: Float? = null
       var lastSign = 1f
@@ -116,6 +139,7 @@ fun PushLayerContainer(
         backEvents.collect { ev ->
           activeJob?.cancel()
           activeJob = null
+          phase = PushLayerPhase.Dragging
           val baseX = startTouchX ?: ev.touchX.also { startTouchX = it }
           val sign = if (ev.swipeEdge == BackEventCompat.EDGE_RIGHT) -1f else 1f
           lastSign = sign
@@ -139,12 +163,13 @@ fun PushLayerContainer(
       }
     }
 
-    // Full-page horizontal swipe dismiss (anywhere on the page, left or right) while yielding
-    // cleanly to vertical lists and horizontal child scrollers (e.g. FilterChip rows).
-    val pageSwipeMod = if (canSwipePage) {
+    // Full-page rightward swipe dismiss; mid-air interception depends strictly on drag direction
+    // (vertical scrolling, leftward drags, and touch-and-hold always pass untouched to children).
+    val pageSwipeMod = if (canHandleBackAndSwipe) {
       Modifier.pointerInput(widthPx) {
         awaitEachGesture {
           val down = awaitFirstDown(requireUnconsumed = false)
+          if (phase == PushLayerPhase.Closing) return@awaitEachGesture
           val touchSlop = viewConfiguration.touchSlop
           val velocityTracker = VelocityTracker()
           velocityTracker.addPosition(down.uptimeMillis, down.position)
@@ -176,17 +201,17 @@ fun PushLayerContainer(
               val absY = abs(dy)
               if (absX > touchSlop || absY > touchSlop) {
                 val isRightSwipe = dx > 0f && absX > absY * 1.2f
-                val catchingMidAir = currentOffsetX() > 2f
-                if (isRightSwipe || catchingMidAir) {
+                if (isRightSwipe) {
                   activeJob?.cancel()
                   activeJob = null
                   startOffsetX = currentOffsetX()
                   dragOriginX = change.position.x
                   liveOffsetX = startOffsetX
+                  phase = PushLayerPhase.Dragging
                   lockedSwipe = true
                   change.consume()
                 } else {
-                  // Vertical scroll or leftward drag -> yield cleanly.
+                  // Vertical scroll or leftward drag -> yield untouched to child content!
                   break
                 }
               }
@@ -236,8 +261,8 @@ fun PushLayerContainer(
           shape = RectangleShape
           shadowElevation = if (abs(tx) > 0.5f) shadowPx else 0f
         }
-        // Block background taps while this pushed page is active (pass through once popping).
-        .then(if (!isPopping) Modifier.pointerInput(Unit) {} else Modifier),
+        // Block background taps while interactive; pass through immediately on Frame 0 of Closing.
+        .then(if (isInteractive) Modifier.pointerInput(Unit) {} else Modifier),
     ) {
       content { commitPop(targetSign = 1f) }
     }
