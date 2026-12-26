@@ -33,13 +33,14 @@ fun GalleryGrid(
   repository: VaultRepository,
   onOpenPost: (PostSummary) -> Unit,
   modifier: Modifier = Modifier,
+  minColumnWidth: Dp = 120.dp,
   bottomContentPadding: Dp = 88.dp,
 ) {
   val context = LocalContext.current
   val heroController = LocalHeroTransitionController.current
 
   LazyVerticalGrid(
-    columns = GridCells.Fixed(3),
+    columns = GridCells.Adaptive(minSize = minColumnWidth),
     modifier = modifier.fillMaxSize(),
     contentPadding = PaddingValues(start = 2.dp, end = 2.dp, top = 2.dp, bottom = bottomContentPadding),
     horizontalArrangement = Arrangement.spacedBy(2.dp),
