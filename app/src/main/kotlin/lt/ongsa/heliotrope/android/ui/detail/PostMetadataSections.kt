@@ -217,9 +217,13 @@ fun PostMetadataEditForm(
     val scope = rememberCoroutineScope()
     val settings by autoTagManager.preferences.settings.collectAsState()
     val revision by repository.revision.collectAsState()
-    val activeTagger = remember(settings.activeModelId, settings.useGpu) { autoTagManager.activeTagger(settings) }
+    val activeTagger = remember(settings.activeModelId, settings.useGpu, settings.gpuFp16) {
+      autoTagManager.activeTagger(settings)
+    }
 
-    var vaultLookup by remember { mutableStateOf(VaultTagLookupIndex(emptyList())) }
+    var vaultLookup by remember {
+      mutableStateOf(autoTagManager.getCachedVaultLookup() ?: VaultTagLookupIndex(emptyList()))
+    }
     var thresholdOverride by remember(postSha256) { mutableStateOf<Float?>(null) }
     var vaultOnly by remember(postSha256) { mutableStateOf(false) }
     var dismissedKeys by remember(postSha256) { mutableStateOf<Set<String>>(emptySet()) }
@@ -234,7 +238,7 @@ fun PostMetadataEditForm(
     }
 
     LaunchedEffect(revision) {
-      vaultLookup = VaultTagLookupIndex(repository.getAllTagsWithCounts(includeUnused = true))
+      vaultLookup = autoTagManager.getOrRefreshVaultLookup(repository, revision)
     }
 
     val effectiveThreshold = thresholdOverride ?: settings.suggestThreshold
@@ -260,9 +264,12 @@ fun PostMetadataEditForm(
       )
     }
 
+    val activeRuntimeStatus = activeTagger?.runtimeStatus?.collectAsState()?.value
+
     AutoTagSuggestionsTray(
       jobState = jobState,
       modelShortName = activeTagger?.shortName,
+      runtimeStatus = activeRuntimeStatus,
       suggestions = resolvedSuggestions,
       threshold = effectiveThreshold,
       vaultOnly = vaultOnly,

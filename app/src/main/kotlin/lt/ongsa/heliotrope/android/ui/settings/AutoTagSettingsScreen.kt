@@ -357,6 +357,15 @@ fun AutoTagSettingsScreen(
           checked = settings.useGpu,
           onCheckedChange = autoTagManager::setUseGpu,
         )
+        if (settings.useGpu) {
+          SectionDivider()
+          ToggleRow(
+            title = "Use FP16 GPU precision",
+            subtitle = "Faster GPU inference, but may reduce accuracy on some models (default: FP32)",
+            checked = settings.gpuFp16,
+            onCheckedChange = autoTagManager::setGpuFp16,
+          )
+        }
       }
 
       // Behavior & thresholds

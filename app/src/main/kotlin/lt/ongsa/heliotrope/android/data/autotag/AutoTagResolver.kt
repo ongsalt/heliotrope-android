@@ -196,3 +196,39 @@ fun aggregateBatchSharedSuggestions(
     )
     .take(maxResults)
 }
+
+/**
+ * Selects up to [limit] initial suggestions across all present namespaces using round-robin
+ * sampling (preserving original display order), so one high-volume category (e.g. many artist
+ * guesses) never hides character, copyright, or general tags before expanding "Show more".
+ */
+fun selectBalancedInitialSuggestions(
+  suggestions: List<ResolvedAutoTagSuggestion>,
+  limit: Int,
+): List<ResolvedAutoTagSuggestion> {
+  if (limit <= 0) return emptyList()
+  if (suggestions.size <= limit) return suggestions
+
+  val buckets = LinkedHashMap<TagNamespace, ArrayDeque<Int>>()
+  for (ns in TagNamespace.entries) {
+    buckets[ns] = ArrayDeque()
+  }
+  suggestions.forEachIndexed { idx, item ->
+    buckets.getOrPut(item.effectiveNamespace) { ArrayDeque() }.addLast(idx)
+  }
+  val activeBuckets = buckets.values.filter { it.isNotEmpty() }
+  val chosenIndices = HashSet<Int>(limit)
+
+  while (chosenIndices.size < limit) {
+    var pickedAny = false
+    for (bucket in activeBuckets) {
+      val nextIdx = bucket.removeFirstOrNull() ?: continue
+      chosenIndices.add(nextIdx)
+      pickedAny = true
+      if (chosenIndices.size >= limit) break
+    }
+    if (!pickedAny) break
+  }
+
+  return suggestions.filterIndexed { idx, _ -> idx in chosenIndices }
+}

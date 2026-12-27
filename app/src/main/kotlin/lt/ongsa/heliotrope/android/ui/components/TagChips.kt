@@ -77,6 +77,7 @@ fun BooruTagChip(
         fontWeight = FontWeight.SemiBold,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.weight(1f, fill = false),
       )
       if (count != null) {
         Spacer(Modifier.width(5.dp))
@@ -85,6 +86,8 @@ fun BooruTagChip(
           color = accent.copy(alpha = 0.75f),
           style = MaterialTheme.typography.labelSmall,
           fontFamily = FontFamily.Monospace,
+          maxLines = 1,
+          softWrap = false,
         )
       }
       if (onRemove != null) {

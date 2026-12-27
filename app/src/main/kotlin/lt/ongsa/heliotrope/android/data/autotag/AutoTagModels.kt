@@ -1,6 +1,8 @@
 package lt.ongsa.heliotrope.android.data.autotag
 
 import java.io.File
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.Serializable
 import lt.ongsa.heliotrope.android.domain.model.TagEntity
 import lt.ongsa.heliotrope.android.domain.model.TagNamespace
@@ -29,6 +31,7 @@ data class AutoTagSettings(
   val activeModelId: String? = null,
   val mode: AutoTagMode = AutoTagMode.SUGGEST_ONLY,
   val useGpu: Boolean = true,
+  val gpuFp16: Boolean = false,
   val suggestThreshold: Float = 0.35f,
   val autoAcceptThreshold: Float = 0.85f,
   val includeArtist: Boolean = true,
@@ -119,12 +122,16 @@ data class AutoTagModelInfo(
  * Phase 3 plugs real LiteRT / ONNX Runtime model packs (`wd-convnext-tagger-v3`, etc.) directly
  * behind this interface without touching any UI or resolver code.
  */
+private val EmptyRuntimeStatusFlow: StateFlow<String?> = MutableStateFlow(null)
+
 interface AutoTagger {
   val modelId: String
   val displayName: String
   val shortName: String
   val inputSizePx: Int
   val activeBackend: AcceleratorBackend
+  val runtimeStatus: StateFlow<String?>
+    get() = EmptyRuntimeStatusFlow
 
   suspend fun tagImage(imageFile: File): AutoTagPredictionSet
 

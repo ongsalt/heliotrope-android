@@ -19,6 +19,9 @@ import java.util.concurrent.Executors
 import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 
 private const val TAG = "LiteRtAutoTagger"
@@ -117,6 +120,7 @@ class LiteRtAutoTagger(
   val pack: InstalledModelPack,
   private val compilerCacheRoot: File,
   private val allowGpu: Boolean = true,
+  private val useGpuFp16: Boolean = false,
 ) : AutoTagger {
   private val appContext = context.applicationContext
   private val manifest = pack.manifest
@@ -131,6 +135,9 @@ class LiteRtAutoTagger(
 
   override val activeBackend: AcceleratorBackend
     get() = resolvedBackend
+
+  private val _runtimeStatus = MutableStateFlow<String?>(null)
+  override val runtimeStatus: StateFlow<String?> = _runtimeStatus.asStateFlow()
 
   // Dedicated single OS thread for LiteRT GPU context affinity.
   private val executor = Executors.newSingleThreadExecutor { runnable ->
@@ -158,54 +165,67 @@ class LiteRtAutoTagger(
   override suspend fun tagImage(imageFile: File): AutoTagPredictionSet =
     withContext(litertDispatcher) {
       check(!closed) { "LiteRtAutoTagger(${manifest.modelId}) has already been closed" }
-      ensureInitializedLocked()
+      try {
+        ensureInitializedLocked()
+        _runtimeStatus.value = "Analyzing"
 
-      val vocab = requireNotNull(vocabulary)
-      val model = requireNotNull(compiledModel)
-      val inputs = inputBuffers
-      val outputs = outputBuffers
-      val floatBuf = requireNotNull(inputFloatScratch)
+        val vocab = requireNotNull(vocabulary)
+        val model = requireNotNull(compiledModel)
+        val inputs = inputBuffers
+        val outputs = outputBuffers
+        val floatBuf = requireNotNull(inputFloatScratch)
 
-      val tStart = SystemClock.elapsedRealtime()
-      preprocessImageLocked(imageFile, floatBuf)
-      val tPre = SystemClock.elapsedRealtime()
+        val tStart = SystemClock.elapsedRealtime()
+        preprocessImageLocked(imageFile, floatBuf)
+        val tPre = SystemClock.elapsedRealtime()
 
-      inputs[0].writeFloat(floatBuf)
-      model.run(inputs, outputs)
-      val probs = outputs[0].readFloat()
-      val tInfEnd = SystemClock.elapsedRealtime()
+        inputs[0].writeFloat(floatBuf)
+        model.run(inputs, outputs)
+        val probs = outputs[0].readFloat()
+        val tInfEnd = SystemClock.elapsedRealtime()
 
-      val predictions = extractTopPredictions(probs, vocab)
-      val totalMs = (SystemClock.elapsedRealtime() - tStart).coerceAtLeast(1L)
-      val nativeNs = runCatching { model.lastNativeInferenceDurationNanoseconds }.getOrDefault(-1L)
-      val nativeMs = if (nativeNs > 0L) nativeNs / 1_000_000L else (tInfEnd - tPre)
+        val predictions = extractTopPredictions(probs, vocab)
+        val totalMs = (SystemClock.elapsedRealtime() - tStart).coerceAtLeast(1L)
+        val nativeNs = runCatching { model.lastNativeInferenceDurationNanoseconds }.getOrDefault(-1L)
+        val nativeMs = if (nativeNs > 0L) nativeNs / 1_000_000L else (tInfEnd - tPre)
 
-      Log.i(
-        TAG,
-        "Tagged ${imageFile.name} with $modelId on ${resolvedBackend.label}: " +
-          "total=${totalMs}ms (prep=${tPre - tStart}ms, infer=${nativeMs}ms), hits=${predictions.size}",
-      )
+        Log.i(
+          TAG,
+          "Tagged ${imageFile.name} with $modelId on ${resolvedBackend.label}: " +
+            "total=${totalMs}ms (prep=${tPre - tStart}ms, infer=${nativeMs}ms), hits=${predictions.size}",
+        )
 
-      AutoTagPredictionSet(
-        modelId = modelId,
-        accelerator = resolvedBackend,
-        inferenceTimeMs = totalMs,
-        predictions = predictions,
-      )
+        AutoTagPredictionSet(
+          modelId = modelId,
+          accelerator = resolvedBackend,
+          inferenceTimeMs = totalMs,
+          predictions = predictions,
+        )
+      } finally {
+        _runtimeStatus.value = null
+      }
     }
 
   private fun ensureInitializedLocked() {
     if (compiledModel != null && vocabulary != null) return
 
     val t0 = SystemClock.elapsedRealtime()
+    val cacheDir = File(compilerCacheRoot, "litert_cache").apply { mkdirs() }
+    val modelPath = pack.modelFile.absolutePath
+    val digestTag = manifest.files.model.sha256.take(12).ifBlank { pack.modelFile.length().toString() }
+    val precisionTag = if (useGpuFp16) "fp16" else "fp32"
+    val cacheKey = "${manifest.modelId}_gpu_${precisionTag}_$digestTag"
+    val hasGpuCache = cacheDir.listFiles()?.any { it.name.contains(cacheKey) && it.length() > 0L } == true
+    _runtimeStatus.value = if (allowGpu && !hasGpuCache) {
+      "Compiling model (first run)…"
+    } else {
+      "Loading model…"
+    }
+
     val vocab = parseTagsCsv(pack.tagsFile, expectedCount = manifest.tagCount)
     require(vocab.size > 0) { "Empty tag vocabulary in ${pack.tagsFile.absolutePath}" }
     vocabulary = vocab
 
-    val cacheDir = File(compilerCacheRoot, "litert_cache").apply { mkdirs() }
-    val modelPath = pack.modelFile.absolutePath
-    val digestTag = manifest.files.model.sha256.take(12).ifBlank { pack.modelFile.length().toString() }
-    val cacheKey = "${manifest.modelId}_gpu_fp32_$digestTag"
     val cpuThreads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
 
     val env = Environment.create(appContext)
@@ -221,7 +241,11 @@ class LiteRtAutoTagger(
     // weights compact (FP16/INT8) on disk.
     val gpuOpts = CompiledModel.GpuOptions(
       allowSrcQuantizedFcConvOps = true,
-      precision = CompiledModel.GpuOptions.Precision.FP32,
+      precision = if (useGpuFp16) {
+        CompiledModel.GpuOptions.Precision.FP16
+      } else {
+        CompiledModel.GpuOptions.Precision.FP32
+      },
       serializationDir = cacheDir.absolutePath,
       modelCacheKey = cacheKey,
       serializeProgramCache = true,

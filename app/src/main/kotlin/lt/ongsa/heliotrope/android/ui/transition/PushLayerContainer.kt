@@ -322,7 +322,7 @@ private const val POP_GUARD_MAX_TRAVEL_FRACTION = 0.26f
  * starts at ~0.42x speed and asymptotes toward 26% of screen width so the user immediately feels
  * that a discard guard is active.
  */
-private fun applyPopGuardResistance(rawDx: Float, widthPx: Float): Float {
+internal fun applyPopGuardResistance(rawDx: Float, widthPx: Float): Float {
   val sign = if (rawDx < 0f) -1f else 1f
   val scaled = abs(rawDx) * POP_GUARD_INITIAL_GAIN
   val maxTravel = (widthPx * POP_GUARD_MAX_TRAVEL_FRACTION).coerceAtLeast(1f)

@@ -95,7 +95,7 @@ fun BatchAddTagsDialog(
 ) {
   val scope = rememberCoroutineScope()
   val autoTagSettings by autoTagManager.preferences.settings.collectAsState()
-  val activeTagger = remember(autoTagSettings.activeModelId, autoTagSettings.useGpu) {
+  val activeTagger = remember(autoTagSettings.activeModelId, autoTagSettings.useGpu, autoTagSettings.gpuFp16) {
     autoTagManager.activeTagger(autoTagSettings)
   }
 
@@ -108,7 +108,9 @@ fun BatchAddTagsDialog(
   var suggestEnabled by remember(autoTagSettings.batchAddTagSuggestionsEnabled) {
     mutableStateOf(autoTagSettings.batchAddTagSuggestionsEnabled)
   }
-  var vaultLookup by remember { mutableStateOf(VaultTagLookupIndex(emptyList())) }
+  var vaultLookup by remember {
+    mutableStateOf(autoTagManager.getCachedVaultLookup() ?: VaultTagLookupIndex(emptyList()))
+  }
   var alreadyOnAllKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
   var displayedPredictions by remember { mutableStateOf<List<AutoTagPredictionSet>>(emptyList()) }
   var pendingPredictions by remember { mutableStateOf<List<AutoTagPredictionSet>?>(null) }
@@ -181,7 +183,7 @@ fun BatchAddTagsDialog(
       return@LaunchedEffect
     }
 
-    vaultLookup = VaultTagLookupIndex(repository.getAllTagsWithCounts(includeUnused = true))
+    vaultLookup = autoTagManager.getOrRefreshVaultLookup(repository, repository.revision.value)
     val existingSummary = repository.getTagsForPosts(selectedShas)
     alreadyOnAllKeys = existingSummary
       .filter { it.postCount >= selectedShas.size }
@@ -364,6 +366,8 @@ fun BatchAddTagsDialog(
 
             if (suggestEnabled) {
               if (isAnalyzing) {
+                val activeRuntimeStatus = activeTagger.runtimeStatus.collectAsState().value
+                val isPreparingModel = activeRuntimeStatus != null && activeRuntimeStatus != "Analyzing"
                 Row(
                   modifier = Modifier.fillMaxWidth(),
                   verticalAlignment = Alignment.CenterVertically,
@@ -371,7 +375,11 @@ fun BatchAddTagsDialog(
                   CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
                   Spacer(Modifier.width(8.dp))
                   Text(
-                    text = "Analyzing $analyzedProgress / $analyzeTargetTotal…",
+                    text = if (isPreparingModel) {
+                      activeRuntimeStatus
+                    } else {
+                      "Analyzing $analyzedProgress / $analyzeTargetTotal…"
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f),
@@ -492,7 +500,7 @@ fun BatchAutoTagDialog(
 ) {
   val scope = rememberCoroutineScope()
   val settings by autoTagManager.preferences.settings.collectAsState()
-  val activeTagger = remember(settings.activeModelId, settings.useGpu) { autoTagManager.activeTagger(settings) }
+  val activeTagger = remember(settings.activeModelId, settings.useGpu, settings.gpuFp16) { autoTagManager.activeTagger(settings) }
 
   var step by remember { mutableStateOf(BatchAutoTagStep.CONFIGURE) }
   var threshold by remember { mutableFloatStateOf(maxOf(settings.suggestThreshold, 0.70f)) }
@@ -587,15 +595,25 @@ fun BatchAutoTagDialog(
         }
 
         step == BatchAutoTagStep.RUNNING -> {
+          val activeRuntimeStatus = activeTagger.runtimeStatus.collectAsState().value
+          val isPreparingModel = activeRuntimeStatus != null && activeRuntimeStatus != "Analyzing"
           Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(
-              text = "Processed $runProgress / $runTotal $plural…",
+              text = if (isPreparingModel) {
+                activeRuntimeStatus
+              } else {
+                "Processed $runProgress / $runTotal $plural…"
+              },
               style = MaterialTheme.typography.bodyMedium,
             )
-            LinearProgressIndicator(
-              progress = { if (runTotal > 0) runProgress.toFloat() / runTotal.toFloat() else 0f },
-              modifier = Modifier.fillMaxWidth(),
-            )
+            if (isPreparingModel && runProgress == 0) {
+              LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            } else {
+              LinearProgressIndicator(
+                progress = { if (runTotal > 0) runProgress.toFloat() / runTotal.toFloat() else 0f },
+                modifier = Modifier.fillMaxWidth(),
+              )
+            }
           }
         }
 
@@ -695,6 +713,9 @@ fun BatchAutoTagDialog(
                         style = MaterialTheme.typography.labelMedium,
                         fontFamily = FontFamily.Monospace,
                         textDecoration = if (isExcluded) TextDecoration.LineThrough else TextDecoration.None,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
                       )
                       Spacer(Modifier.width(5.dp))
                       Text(
@@ -702,6 +723,8 @@ fun BatchAutoTagDialog(
                         color = accent.copy(alpha = 0.75f),
                         style = MaterialTheme.typography.labelSmall,
                         fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        softWrap = false,
                       )
                     }
                   }

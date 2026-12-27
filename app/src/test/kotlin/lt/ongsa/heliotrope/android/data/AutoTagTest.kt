@@ -27,6 +27,7 @@ import lt.ongsa.heliotrope.android.data.autotag.computeLetterboxPlacement
 import lt.ongsa.heliotrope.android.data.autotag.extractTopPredictions
 import lt.ongsa.heliotrope.android.data.autotag.parseTagsCsv
 import lt.ongsa.heliotrope.android.data.autotag.resolveAutoTagSuggestions
+import lt.ongsa.heliotrope.android.data.autotag.selectBalancedInitialSuggestions
 import lt.ongsa.heliotrope.android.data.autotag.selectEvenlySpacedIndices
 import lt.ongsa.heliotrope.android.domain.model.TagEntity
 import lt.ongsa.heliotrope.android.domain.model.TagNamespace
@@ -352,5 +353,45 @@ class AutoTagTest {
     }
     assertTrue(failed)
     assertTrue(root.listFiles().orEmpty().none { it.name.startsWith(".import-") })
+  }
+
+  @Test
+  fun selectBalancedInitialSuggestionsMixesCategoriesWhenTruncated() {
+    val manyArtists = (1..15).map { i ->
+      lt.ongsa.heliotrope.android.data.autotag.ResolvedAutoTagSuggestion(
+        rawName = "artist_$i",
+        namespace = TagNamespace.ARTIST,
+        confidence = 0.9f - i * 0.01f,
+      )
+    }
+    val characters = (1..3).map { i ->
+      lt.ongsa.heliotrope.android.data.autotag.ResolvedAutoTagSuggestion(
+        rawName = "char_$i",
+        namespace = TagNamespace.CHARACTER,
+        confidence = 0.85f - i * 0.01f,
+      )
+    }
+    val copyrights = (1..2).map { i ->
+      lt.ongsa.heliotrope.android.data.autotag.ResolvedAutoTagSuggestion(
+        rawName = "copy_$i",
+        namespace = TagNamespace.COPYRIGHT,
+        confidence = 0.80f - i * 0.01f,
+      )
+    }
+    val generals = (1..10).map { i ->
+      lt.ongsa.heliotrope.android.data.autotag.ResolvedAutoTagSuggestion(
+        rawName = "gen_$i",
+        namespace = TagNamespace.GENERAL,
+        confidence = 0.75f - i * 0.01f,
+      )
+    }
+    val all = manyArtists + characters + copyrights + generals
+    val initial = selectBalancedInitialSuggestions(all, limit = 12)
+    assertEquals(12, initial.size)
+    // All 4 categories must be represented instead of 12 artists
+    assertEquals(4, initial.count { it.effectiveNamespace == TagNamespace.ARTIST })
+    assertEquals(3, initial.count { it.effectiveNamespace == TagNamespace.CHARACTER })
+    assertEquals(2, initial.count { it.effectiveNamespace == TagNamespace.COPYRIGHT })
+    assertEquals(3, initial.count { it.effectiveNamespace == TagNamespace.GENERAL })
   }
 }

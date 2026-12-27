@@ -143,14 +143,16 @@ fun ImportScreen(
 
   val revision by repository.revision.collectAsState()
   val autoTagSettings by autoTagManager.preferences.settings.collectAsState()
-  val activeTagger = remember(autoTagSettings.activeModelId, autoTagSettings.useGpu) {
+  val activeTagger = remember(autoTagSettings.activeModelId, autoTagSettings.useGpu, autoTagSettings.gpuFp16) {
     autoTagManager.activeTagger(autoTagSettings)
   }
-  var vaultLookup by remember(sessionId) { mutableStateOf(VaultTagLookupIndex(emptyList())) }
+  var vaultLookup by remember(sessionId) {
+    mutableStateOf(autoTagManager.getCachedVaultLookup() ?: VaultTagLookupIndex(emptyList()))
+  }
   val autoTagJobs = remember(sessionId) { HashMap<String, Job>() }
 
   LaunchedEffect(revision) {
-    vaultLookup = VaultTagLookupIndex(repository.getAllTagsWithCounts(includeUnused = true))
+    vaultLookup = autoTagManager.getOrRefreshVaultLookup(repository, revision)
   }
 
   DisposableEffect(stagingDir) {
@@ -1144,9 +1146,11 @@ fun ImportScreen(
             }
 
             if (activeTagger != null || showAutoTagBanner) {
+              val activeRuntimeStatus = activeTagger?.runtimeStatus?.collectAsState()?.value
               AutoTagSuggestionsTray(
                 jobState = itemJobState,
                 modelShortName = activeTagger?.shortName,
+                runtimeStatus = activeRuntimeStatus,
                 suggestions = resolvedSuggestions,
                 threshold = itemThreshold,
                 vaultOnly = activeItem.autoTagVaultOnly,

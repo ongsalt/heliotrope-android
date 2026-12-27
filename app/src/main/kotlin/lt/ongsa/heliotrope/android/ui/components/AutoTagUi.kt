@@ -76,6 +76,7 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 import lt.ongsa.heliotrope.android.data.autotag.AutoTagJobState
 import lt.ongsa.heliotrope.android.data.autotag.ResolvedAutoTagSuggestion
+import lt.ongsa.heliotrope.android.data.autotag.selectBalancedInitialSuggestions
 import lt.ongsa.heliotrope.android.data.repository.VaultRepository
 import lt.ongsa.heliotrope.android.domain.model.TagEntity
 import lt.ongsa.heliotrope.android.domain.model.TagNamespace
@@ -91,6 +92,7 @@ private const val QUICK_ACCEPT_CONFIDENCE = 0.80f
 fun AutoTagSuggestionsTray(
   jobState: AutoTagJobState,
   modelShortName: String?,
+  runtimeStatus: String? = null,
   suggestions: List<ResolvedAutoTagSuggestion>,
   threshold: Float,
   vaultOnly: Boolean,
@@ -119,24 +121,25 @@ fun AutoTagSuggestionsTray(
     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
     modifier = modifier.fillMaxWidth(),
   ) {
-    Column(
-      modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-      verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
+    Column(modifier = Modifier.fillMaxWidth()) {
       when (jobState) {
         is AutoTagJobState.Unavailable -> {
           Row(
             modifier = Modifier
               .fillMaxWidth()
-              .then(if (onOpenSetup != null) Modifier.clickable(onClick = onOpenSetup) else Modifier),
+              .then(if (onOpenSetup != null) Modifier.clickable(onClick = onOpenSetup) else Modifier)
+              .heightIn(min = 44.dp)
+              .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
           ) {
-            Icon(
-              imageVector = Icons.Default.AutoAwesome,
-              contentDescription = null,
-              tint = MaterialTheme.colorScheme.primary,
-              modifier = Modifier.size(17.dp),
-            )
+            Box(modifier = Modifier.size(18.dp), contentAlignment = Alignment.Center) {
+              Icon(
+                imageVector = Icons.Default.AutoAwesome,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(17.dp),
+              )
+            }
             Spacer(Modifier.width(8.dp))
             Column(modifier = Modifier.weight(1f)) {
               Text("Auto-tag", style = MaterialTheme.typography.labelMedium)
@@ -159,65 +162,90 @@ fun AutoTagSuggestionsTray(
 
         is AutoTagJobState.Idle -> {
           Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+              .fillMaxWidth()
+              .clickable { onRunAutoTag(false) }
+              .heightIn(min = 44.dp)
+              .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
           ) {
-            Icon(
-              imageVector = Icons.Default.AutoAwesome,
-              contentDescription = null,
-              tint = MaterialTheme.colorScheme.primary,
-              modifier = Modifier.size(17.dp),
-            )
+            Box(modifier = Modifier.size(18.dp), contentAlignment = Alignment.Center) {
+              Icon(
+                imageVector = Icons.Default.AutoAwesome,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(17.dp),
+              )
+            }
             Spacer(Modifier.width(8.dp))
             Column(modifier = Modifier.weight(1f)) {
-              Text("Auto-tag", style = MaterialTheme.typography.labelMedium)
-              if (modelShortName != null) {
-                Text(
-                  text = modelShortName,
-                  style = MaterialTheme.typography.labelSmall,
-                  fontFamily = FontFamily.Monospace,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-              }
+              Text(
+                text = modelShortName ?: "Auto-tag",
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+              Text(
+                text = "Tap to suggest tags",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
             }
-            TextButton(onClick = { onRunAutoTag(false) }) {
-              Text("Suggest tags", style = MaterialTheme.typography.labelMedium)
-            }
+            Text(
+              text = "Suggest",
+              style = MaterialTheme.typography.labelMedium,
+              color = MaterialTheme.colorScheme.primary,
+              modifier = Modifier.padding(horizontal = 4.dp),
+            )
           }
         }
 
         is AutoTagJobState.Queued, is AutoTagJobState.Running -> {
           Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+              .fillMaxWidth()
+              .heightIn(min = 44.dp)
+              .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
           ) {
-            CircularProgressIndicator(
-              modifier = Modifier.size(15.dp),
-              strokeWidth = 2.dp,
-            )
-            Spacer(Modifier.width(10.dp))
+            Box(modifier = Modifier.size(18.dp), contentAlignment = Alignment.Center) {
+              CircularProgressIndicator(
+                modifier = Modifier.size(15.dp),
+                strokeWidth = 2.dp,
+              )
+            }
+            Spacer(Modifier.width(8.dp))
             Text(
               text = buildString {
-                append(if (jobState is AutoTagJobState.Queued) "Queued" else "Analyzing")
+                val label = if (jobState is AutoTagJobState.Queued) "Queued" else (runtimeStatus ?: "Analyzing")
+                append(label)
                 if (modelShortName != null) append(" · $modelShortName")
               },
               style = MaterialTheme.typography.labelMedium,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
             )
           }
         }
 
         is AutoTagJobState.Failed -> {
           Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+              .fillMaxWidth()
+              .clickable { onRunAutoTag(true) }
+              .heightIn(min = 44.dp)
+              .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
           ) {
-            Icon(
-              imageVector = Icons.Default.AutoAwesome,
-              contentDescription = null,
-              tint = MaterialTheme.colorScheme.error,
-              modifier = Modifier.size(17.dp),
-            )
+            Box(modifier = Modifier.size(18.dp), contentAlignment = Alignment.Center) {
+              Icon(
+                imageVector = Icons.Default.AutoAwesome,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.error,
+                modifier = Modifier.size(17.dp),
+              )
+            }
             Spacer(Modifier.width(8.dp))
             Text(
               text = "Auto-tag failed: ${jobState.message}",
@@ -227,9 +255,13 @@ fun AutoTagSuggestionsTray(
               overflow = TextOverflow.Ellipsis,
               modifier = Modifier.weight(1f),
             )
-            TextButton(onClick = { onRunAutoTag(true) }) {
-              Text("Retry", style = MaterialTheme.typography.labelMedium)
-            }
+            Spacer(Modifier.width(8.dp))
+            Text(
+              text = "Retry",
+              style = MaterialTheme.typography.labelMedium,
+              color = MaterialTheme.colorScheme.primary,
+              modifier = Modifier.padding(horizontal = 4.dp),
+            )
           }
         }
 
@@ -241,16 +273,20 @@ fun AutoTagSuggestionsTray(
           Row(
             modifier = Modifier
               .fillMaxWidth()
-              .clickable { isExpanded = !isExpanded },
+              .clickable { isExpanded = !isExpanded }
+              .heightIn(min = 44.dp)
+              .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
           ) {
-            Icon(
-              imageVector = Icons.Default.AutoAwesome,
-              contentDescription = null,
-              tint = MaterialTheme.colorScheme.primary,
-              modifier = Modifier.size(16.dp),
-            )
-            Spacer(Modifier.width(6.dp))
+            Box(modifier = Modifier.size(18.dp), contentAlignment = Alignment.Center) {
+              Icon(
+                imageVector = Icons.Default.AutoAwesome,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(17.dp),
+              )
+            }
+            Spacer(Modifier.width(8.dp))
             Text(
               text = buildString {
                 append(modelShortName ?: "Auto-tag")
@@ -333,12 +369,15 @@ fun AutoTagSuggestionsTray(
 
           AnimatedVisibility(visible = isExpanded) {
             Column(
-              modifier = Modifier.fillMaxWidth(),
-              verticalArrangement = Arrangement.spacedBy(8.dp),
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
             ) {
               AnimatedVisibility(visible = showControls) {
                 Column(
-                  modifier = Modifier.fillMaxWidth(),
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp),
                   verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                   Row(
@@ -377,7 +416,11 @@ fun AutoTagSuggestionsTray(
                   color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
               } else {
-                val visible = if (showAllChips) suggestions else suggestions.take(INITIAL_INLINE_SUGGESTION_LIMIT)
+                val visible = if (showAllChips) {
+                  suggestions
+                } else {
+                  selectBalancedInitialSuggestions(suggestions, INITIAL_INLINE_SUGGESTION_LIMIT)
+                }
                 val hiddenCount = (suggestions.size - visible.size).coerceAtLeast(0)
                 FlowRow(
                   horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -394,7 +437,7 @@ fun AutoTagSuggestionsTray(
                     Surface(
                       shape = RoundedCornerShape(999.dp),
                       color = MaterialTheme.colorScheme.surface,
-                      border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
+                      border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
                       modifier = Modifier.clickable { showAllChips = true },
                     ) {
                       Text(
@@ -408,7 +451,7 @@ fun AutoTagSuggestionsTray(
                     Surface(
                       shape = RoundedCornerShape(999.dp),
                       color = MaterialTheme.colorScheme.surface,
-                      border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
+                      border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
                       modifier = Modifier.clickable { showAllChips = false },
                     ) {
                       Text(
@@ -573,9 +616,10 @@ fun AutoTagSuggestionChip(
         color = accent,
         style = MaterialTheme.typography.labelMedium,
         fontFamily = FontFamily.Monospace,
-        fontWeight = if (inVault) FontWeight.SemiBold else FontWeight.Medium,
+        fontWeight = FontWeight.Medium,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.weight(1f, fill = false),
       )
       Spacer(Modifier.width(5.dp))
       Text(
@@ -588,6 +632,8 @@ fun AutoTagSuggestionChip(
         color = accent.copy(alpha = 0.72f),
         style = MaterialTheme.typography.labelSmall,
         fontFamily = FontFamily.Monospace,
+        maxLines = 1,
+        softWrap = false,
       )
     }
   }

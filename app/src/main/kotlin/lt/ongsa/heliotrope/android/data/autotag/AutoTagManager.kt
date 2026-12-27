@@ -9,6 +9,7 @@ import java.io.File
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import lt.ongsa.heliotrope.android.data.repository.VaultRepository
 import lt.ongsa.heliotrope.android.ui.components.formatByteSize
 
 /**
@@ -41,6 +42,24 @@ class AutoTagManager(
     ).associateBy { it.modelId }
   private val lock = Any()
   private val liveLiteRtTaggers = HashMap<String, LiteRtAutoTagger>()
+
+  @Volatile
+  private var cachedVaultLookupPair: Pair<Long, VaultTagLookupIndex>? = null
+
+  fun getCachedVaultLookup(): VaultTagLookupIndex? = cachedVaultLookupPair?.second
+
+  suspend fun getOrRefreshVaultLookup(
+    repository: VaultRepository,
+    revision: Long,
+  ): VaultTagLookupIndex {
+    val existing = cachedVaultLookupPair
+    if (existing != null && existing.first == revision) {
+      return existing.second
+    }
+    val fresh = VaultTagLookupIndex(repository.getAllTagsWithCounts(includeUnused = true))
+    cachedVaultLookupPair = revision to fresh
+    return fresh
+  }
 
   private val _installedPacks = MutableStateFlow<Map<String, InstalledModelPack>>(emptyMap())
   val installedPacks: StateFlow<Map<String, InstalledModelPack>> = _installedPacks.asStateFlow()
@@ -94,6 +113,15 @@ class AutoTagManager(
     if (preferences.settings.value.useGpu == enabled) return
     preferences.setUseGpu(enabled)
     // Close active LiteRT instances so the next run recompiles with the updated accelerator setting.
+    synchronized(lock) {
+      liveLiteRtTaggers.values.forEach { it.close() }
+      liveLiteRtTaggers.clear()
+    }
+  }
+
+  fun setGpuFp16(enabled: Boolean) {
+    if (preferences.settings.value.gpuFp16 == enabled) return
+    preferences.setGpuFp16(enabled)
     synchronized(lock) {
       liveLiteRtTaggers.values.forEach { it.close() }
       liveLiteRtTaggers.clear()
@@ -203,6 +231,7 @@ class AutoTagManager(
           pack = pack,
           compilerCacheRoot = cacheRoot,
           allowGpu = settings.useGpu,
+          useGpuFp16 = settings.gpuFp16,
         )
       }
     }

@@ -24,6 +24,7 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -57,6 +58,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -75,7 +77,9 @@ import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
@@ -102,6 +106,7 @@ import lt.ongsa.heliotrope.android.ui.transition.LocalDetailVisitController
 import lt.ongsa.heliotrope.android.ui.transition.ScreenCornerRadiiPx
 import lt.ongsa.heliotrope.android.ui.transition.VisitHeroOverlay
 import lt.ongsa.heliotrope.android.ui.transition.VisitPhase
+import lt.ongsa.heliotrope.android.ui.transition.applyPopGuardResistance
 
 /**
  * Multi-post pager detail view backed by the active Gallery query results.
@@ -258,6 +263,10 @@ fun PostDetailPagerScreen(
       }
   }
 
+  LaunchedEffect(revision, autoTagManager) {
+    autoTagManager?.getOrRefreshVaultLookup(repository, revision)
+  }
+
   LaunchedEffect(editTagInput, editTags, isEditing) {
     if (!isEditing) return@LaunchedEffect
     val token = editTagInput.substringAfterLast(' ').trim()
@@ -320,7 +329,49 @@ fun PostDetailPagerScreen(
     }
   }
 
-  BackHandler(enabled = isTopLayer && isVisitInteractive && isEditing) { setEditing(null) }
+  val editBackWidthPx = with(LocalDensity.current) {
+    LocalConfiguration.current.screenWidthDp.dp.toPx().coerceAtLeast(1f)
+  }
+  var isExitingEditBack by remember { mutableStateOf(false) }
+
+  // Zoom-based rubber-band predictive back while editing metadata: gently shrinks into a 2D
+  // floating card with resistance, then springs back to full screen and exits edit mode on release.
+  PredictiveBackHandler(enabled = isTopLayer && isVisitInteractive && isEditing && !isFullscreen) { backEvents ->
+    var startTouchX: Float? = null
+    var startTouchY: Float? = null
+    val currentSummary = latestPosts.getOrNull(pagerState.currentPage)
+    val targetSha = currentSummary?.sha256
+    if (currentSummary != null && visitController?.activeSha != currentSummary.sha256) {
+      visitController?.syncActiveHero(currentSummary.sha256, mediaFileForSummary(currentSummary))
+    }
+    try {
+      backEvents.collect { ev ->
+        isExitingEditBack = true
+        val baseX = startTouchX ?: ev.touchX.also { startTouchX = it }
+        val baseY = startTouchY ?: ev.touchY.also { startTouchY = it }
+        val sign = if (ev.swipeEdge == BackEventCompat.EDGE_LEFT) 1f else -1f
+        val rawDx = ev.touchX - baseX
+        val rawDy = ev.touchY - baseY
+        val effectiveDx = if (abs(rawDx) > 1f) rawDx else sign * ev.progress * editBackWidthPx * 0.5f
+        val rubberDx = applyPopGuardResistance(effectiveDx, editBackWidthPx) * 0.65f
+        val rubberDy = applyPopGuardResistance(rawDy, editBackWidthPx) * 0.65f
+        val rubberProgress = (ev.progress * 0.35f).coerceIn(0f, 0.35f)
+        if (targetSha != null) {
+          visitController?.updatePredictiveBack(
+            sha256 = targetSha,
+            offset = Offset(rubberDx, rubberDy),
+            progress = rubberProgress,
+          )
+        }
+      }
+      isExitingEditBack = false
+      visitController?.cancelDrag()
+      setEditing(null)
+    } catch (_: CancellationException) {
+      isExitingEditBack = false
+      visitController?.cancelDrag()
+    }
+  }
   BackHandler(enabled = isTopLayer && isVisitInteractive && isFullscreen) { setFullscreen(null) }
 
   val currentFullscreen = fullscreenTarget
@@ -384,20 +435,22 @@ fun PostDetailPagerScreen(
 
   // Pull-down-to-dismiss gesture intercepts downward drags on PointerEventPass.Initial ONLY when
   // the current page started at scroll == 0 and the user deliberately swipes downward.
-  // Touch-and-hold, horizontal swipes (HorizontalPager), upward scrolls, and mid-page scrolls
-  // are never intercepted and pass untouched to child gesture handlers even mid-transition.
-  val pullDownGestureMod = if (isVisitInteractive && !isEditing && !isFullscreen && visitController != null) {
-    Modifier.pointerInput(visitController) {
+  // In edit mode it applies the same zoom rubber-band resistance as predictive back and exits edit
+  // mode on a deliberate pull-down release.
+  val latestIsEditing by rememberUpdatedState(isEditing)
+  val pullDownGestureMod = if (isVisitInteractive && !isFullscreen && visitController != null) {
+    Modifier.pointerInput(visitController, editBackWidthPx) {
       awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
         if (!visitController.isInteractive) return@awaitEachGesture
         val currentSummary = latestPosts.getOrNull(pagerState.currentPage) ?: return@awaitEachGesture
         val currentSha = currentSummary.sha256
+        val editingAtDown = latestIsEditing
         val viewportTop = visitController.detailViewportTop ?: 0f
         val startedInViewport = down.position.y >= viewportTop
         val startedAtTop = (pageScrollStates[currentSha]?.value ?: 0) == 0
         val hitBounds = visitController.heroOverlayRect ?: visitController.detailHeroBounds
-        val startedOnHero = startedInViewport && hitBounds?.contains(down.position) == true
+        val startedOnHero = !editingAtDown && startedInViewport && hitBounds?.contains(down.position) == true
 
         val touchSlop = viewConfiguration.touchSlop
         val velocityTracker = VelocityTracker()
@@ -406,6 +459,7 @@ fun PostDetailPagerScreen(
         var lockedPullDown = false
         var startOffset = Offset.Zero
         var dragOrigin = down.position
+        var lastRawDy = 0f
 
         while (true) {
           val event = awaitPointerEvent(pass = PointerEventPass.Initial)
@@ -456,6 +510,9 @@ fun PostDetailPagerScreen(
                 startOffset = grabbedOffset
                 dragOrigin = change.position
                 lockedPullDown = true
+                if (editingAtDown) {
+                  isExitingEditBack = true
+                }
                 change.consume()
               } else {
                 // Non-downward swipe (horizontal pager, vertical scroll, or top bar): ignore and
@@ -465,19 +522,43 @@ fun PostDetailPagerScreen(
             }
           } else {
             change.consume()
-            // Full 1:1 2D finger following (soft rubber-band only if pushed upward past origin).
-            val nextX = startOffset.x + (change.position.x - dragOrigin.x)
-            val rawY = startOffset.y + (change.position.y - dragOrigin.y)
-            val nextY = if (rawY < 0f) rawY * 0.25f else rawY
-            visitController.updateDirectDrag(Offset(nextX, nextY))
+            val rawX = change.position.x - dragOrigin.x
+            val rawY = change.position.y - dragOrigin.y
+            lastRawDy = rawY
+            if (editingAtDown) {
+              val rubberDx = applyPopGuardResistance(rawX, editBackWidthPx) * 0.65f
+              val clampedRawY = if (rawY < 0f) rawY * 0.25f else rawY
+              val rubberDy = applyPopGuardResistance(clampedRawY, editBackWidthPx) * 0.65f
+              val rubberProgress = (clampedRawY.coerceAtLeast(0f) / visitController.dismissThresholdPx * 0.35f)
+                .coerceIn(0f, 0.35f)
+              visitController.updatePredictiveBack(
+                sha256 = currentSha,
+                offset = Offset(rubberDx, rubberDy),
+                progress = rubberProgress,
+              )
+            } else {
+              // Full 1:1 2D finger following (soft rubber-band only if pushed upward past origin).
+              val nextX = startOffset.x + rawX
+              val nextY = if (startOffset.y + rawY < 0f) (startOffset.y + rawY) * 0.25f else startOffset.y + rawY
+              visitController.updateDirectDrag(Offset(nextX, nextY))
+            }
           }
         }
 
         if (lockedPullDown) {
-          visitController.finishDirectDrag(
-            velocity = velocityTracker.calculateVelocity(),
-            onClosed = latestOnBack,
-          )
+          val velocity = velocityTracker.calculateVelocity()
+          if (editingAtDown) {
+            isExitingEditBack = false
+            visitController.cancelDrag()
+            if (lastRawDy > visitController.dismissThresholdPx * 0.55f || velocity.y > 1200f) {
+              setEditing(null)
+            }
+          } else {
+            visitController.finishDirectDrag(
+              velocity = velocity,
+              onClosed = latestOnBack,
+            )
+          }
         }
       }
     }
@@ -497,7 +578,7 @@ fun PostDetailPagerScreen(
       .then(pullDownGestureMod),
   ) {
     // Subtle dark dim scrim on the underlying Gallery/Search page behind the opaque Detail card
-    // (matches PushLayerContainer's 0.18f black scrim, drawn purely in draw phase -> 0 recomps).
+    // (matches PushLayerContainer's scrim, drawn purely in draw phase -> 0 recomps).
     if (visitController != null) {
       val darkScrimScale = if (isSystemInDarkTheme()) 0.45f / 0.18f else 1f
       Box(
@@ -519,12 +600,11 @@ fun PostDetailPagerScreen(
       modifier = Modifier
         .fillMaxSize()
         .graphicsLayer {
-          val controller = visitController ?: return@graphicsLayer
-          val clipRect = controller.containerClipRect
+          val clipRect = visitController?.containerClipRect
           if (clipRect != null) {
-            shape = RoundedRectClipShape(clipRect, controller.containerCornerRadiiPx)
+            shape = RoundedRectClipShape(clipRect, visitController.containerCornerRadiiPx)
             clip = true
-            shadowElevation = controller.containerElevationDp.toPx()
+            shadowElevation = visitController.containerElevationDp.toPx()
           } else {
             shape = RectangleShape
             clip = false
@@ -557,6 +637,7 @@ fun PostDetailPagerScreen(
             revision = revision,
             detailCache = detailCache,
             isEditing = isEditing,
+            isExitingEditBack = isExitingEditBack,
             onBackClick = {
               if (!isVisitInteractive) return@PostDetailTopBar
               if (isEditing) {
@@ -730,6 +811,7 @@ private fun PostDetailTopBar(
   revision: Long,
   detailCache: MutableMap<String, PostDetail>,
   isEditing: Boolean,
+  isExitingEditBack: Boolean,
   onBackClick: () -> Unit,
   onFullscreenClick: () -> Unit,
   onShareClick: (PostDetail) -> Unit,
@@ -745,8 +827,9 @@ private fun PostDetailTopBar(
   val isScrolled by remember(currentSha) {
     derivedStateOf { (pageScrollStates[currentSha]?.value ?: 0) > 0 }
   }
+  val scrolledSurfaceColor = MaterialTheme.colorScheme.surfaceContainer
   val headerBg by animateColorAsState(
-    targetValue = if (isScrolled) MaterialTheme.colorScheme.surfaceContainer else Color.Transparent,
+    targetValue = if (isScrolled) scrolledSurfaceColor else scrolledSurfaceColor.copy(alpha = 0f),
     label = "detailHeaderBg",
   )
   val dividerAlpha by animateFloatAsState(
@@ -776,12 +859,24 @@ private fun PostDetailTopBar(
             fontFamily = FontFamily.Monospace,
             style = MaterialTheme.typography.titleMedium,
           )
-          if (posts.size > 1) {
+          val subtitleText = when {
+            isExitingEditBack -> "Release to exit edit"
+            isEditing -> "Editing"
+            posts.size > 1 -> "${currentIndex + 1} / ${posts.size}"
+            else -> null
+          }
+          if (subtitleText != null) {
             Text(
-              text = "${currentIndex + 1} / ${posts.size}",
-              fontFamily = FontFamily.Monospace,
+              text = subtitleText,
+              fontFamily = if (isEditing) FontFamily.Default else FontFamily.Monospace,
               style = MaterialTheme.typography.labelSmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              color = if (isExitingEditBack) {
+                MaterialTheme.colorScheme.error
+              } else if (isEditing) {
+                MaterialTheme.colorScheme.primary
+              } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+              },
             )
           }
         }
@@ -797,11 +892,28 @@ private fun PostDetailTopBar(
           IconButton(onClick = { onShareClick(detail) }) {
             Icon(Icons.Default.Share, contentDescription = "Share image")
           }
-          IconButton(onClick = { onToggleEditClick(detail) }) {
+          val editButtonBg by animateColorAsState(
+            targetValue = when {
+              isExitingEditBack -> MaterialTheme.colorScheme.errorContainer
+              isEditing -> MaterialTheme.colorScheme.primaryContainer
+              else -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0f)
+            },
+            label = "detailEditBtnBg",
+          )
+          IconButton(
+            onClick = { onToggleEditClick(detail) },
+            modifier = Modifier
+              .clip(CircleShape)
+              .background(editButtonBg),
+          ) {
             Icon(
               Icons.Default.Edit,
               contentDescription = "Edit metadata",
-              tint = if (isEditing) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+              tint = when {
+                isExitingEditBack -> MaterialTheme.colorScheme.error
+                isEditing -> MaterialTheme.colorScheme.primary
+                else -> MaterialTheme.colorScheme.onSurface
+              },
             )
           }
           IconButton(onClick = { onDeleteClick(detail) }) {
