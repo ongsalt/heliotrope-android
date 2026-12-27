@@ -6,9 +6,11 @@ import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -66,6 +68,20 @@ fun PushLayerContainer(
     val widthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
     val maxVelocityPx = with(density) { 2800.dp.toPx() }
     val shadowPx = with(density) { 12.dp.toPx() }
+    val maxScrimAlpha = if (isSystemInDarkTheme()) 0.45f else 0.18f
+    val screenCorners = rememberScreenCornerRadiiPx()
+    val screenCornerShape = remember(screenCorners) {
+      if (screenCorners.maxRadius > 0.5f) {
+        RoundedCornerShape(
+          topStart = screenCorners.topLeft,
+          topEnd = screenCorners.topRight,
+          bottomEnd = screenCorners.bottomRight,
+          bottomStart = screenCorners.bottomLeft,
+        )
+      } else {
+        RectangleShape
+      }
+    }
 
     val offsetXAnim = remember { Animatable(widthPx) }
     var liveOffsetX by remember { mutableStateOf<Float?>(null) }
@@ -264,7 +280,7 @@ fun PushLayerContainer(
         .fillMaxSize()
         .drawBehind {
           val progress = (abs(currentOffsetX()) / widthPx).coerceIn(0f, 1f)
-          val scrimAlpha = (1f - progress) * 0.18f
+          val scrimAlpha = (1f - progress) * maxScrimAlpha
           if (scrimAlpha > 0.001f) {
             drawRect(Color.Black, alpha = scrimAlpha)
           }
@@ -279,9 +295,16 @@ fun PushLayerContainer(
         .then(pageSwipeMod)
         .graphicsLayer {
           val tx = currentOffsetX()
+          val isMoving = abs(tx) > 0.5f
           translationX = tx
-          shape = RectangleShape
-          shadowElevation = if (abs(tx) > 0.5f) shadowPx else 0f
+          if (isMoving && screenCorners.maxRadius > 0.5f) {
+            shape = screenCornerShape
+            clip = true
+          } else {
+            shape = RectangleShape
+            clip = false
+          }
+          shadowElevation = if (isMoving) shadowPx else 0f
         }
         // Block background taps while interactive; pass through immediately on Frame 0 of Closing.
         .then(if (isInteractive) Modifier.pointerInput(Unit) {} else Modifier),

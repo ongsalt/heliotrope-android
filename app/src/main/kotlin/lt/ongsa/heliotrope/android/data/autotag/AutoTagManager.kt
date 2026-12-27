@@ -1,6 +1,10 @@
 package lt.ongsa.heliotrope.android.data.autotag
 
 import android.content.Context
+import android.content.pm.ApplicationInfo
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.documentfile.provider.DocumentFile
 import java.io.File
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -17,9 +21,11 @@ import lt.ongsa.heliotrope.android.ui.components.formatByteSize
 class AutoTagManager(
   context: Context,
   private val cacheRoot: File,
-  builtInTaggers: List<AutoTagger> = listOf(PreviewAutoTagger()),
+  builtInTaggers: List<AutoTagger>? = null,
 ) {
   private val appContext = context.applicationContext
+  private val isDebugBuild: Boolean =
+    (appContext.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
   val preferences = AutoTagPreferences(appContext)
   val predictionCache = AutoTagPredictionCache(File(cacheRoot, "autotag_cache"))
 
@@ -30,14 +36,16 @@ class AutoTagManager(
     },
   )
 
-  private val builtInById: Map<String, AutoTagger> = builtInTaggers.associateBy { it.modelId }
+  private val builtInById: Map<String, AutoTagger> = (
+    builtInTaggers ?: if (isDebugBuild) listOf(PreviewAutoTagger()) else emptyList()
+    ).associateBy { it.modelId }
   private val lock = Any()
   private val liveLiteRtTaggers = HashMap<String, LiteRtAutoTagger>()
 
   private val _installedPacks = MutableStateFlow<Map<String, InstalledModelPack>>(emptyMap())
   val installedPacks: StateFlow<Map<String, InstalledModelPack>> = _installedPacks.asStateFlow()
 
-  private val _catalog = MutableStateFlow<List<AutoTagModelInfo>>(DEFAULT_AUTO_TAG_MODEL_CATALOG)
+  private val _catalog = MutableStateFlow<List<AutoTagModelInfo>>(buildCatalog(emptyMap()))
   val catalog: StateFlow<List<AutoTagModelInfo>> = _catalog.asStateFlow()
 
   val queue = AutoTagInferenceQueue(
@@ -104,6 +112,86 @@ class AutoTagManager(
     return deleted
   }
 
+  fun importPackFromFolderUri(
+    treeUri: Uri,
+    onProgress: (ModelPackImportProgress) -> Unit = {},
+  ): InstalledModelPack {
+    val resolver = appContext.contentResolver
+    val rootDoc = DocumentFile.fromTreeUri(appContext, treeUri)
+      ?: throw IllegalArgumentException("Could not open selected folder")
+    val children = rootDoc.listFiles()
+    val byName = HashMap<String, DocumentFile>(children.size)
+    var totalHint = 0L
+    for (doc in children) {
+      val name = doc.name ?: continue
+      if (doc.isFile) {
+        byName[name] = doc
+        val len = doc.length()
+        if (len > 0L) totalHint += len
+      }
+    }
+
+    val installed = packStore.importFromNamedStreams(
+      openStream = { fileName ->
+        val doc = byName[fileName]
+          ?: byName.entries.firstOrNull { it.key.equals(fileName, ignoreCase = true) }?.value
+          ?: return@importFromNamedStreams null
+        resolver.openInputStream(doc.uri)
+      },
+      expectedTotalBytes = totalHint.takeIf { it > 0L } ?: -1L,
+      onProgress = onProgress,
+    )
+    onPackImported(installed)
+    return installed
+  }
+
+  fun importPackFromZipUri(
+    zipUri: Uri,
+    onProgress: (ModelPackImportProgress) -> Unit = {},
+  ): InstalledModelPack {
+    val resolver = appContext.contentResolver
+    val zipBytes = queryUriSize(zipUri)
+    val input = resolver.openInputStream(zipUri)
+      ?: throw IllegalArgumentException("Could not open selected archive")
+    val installed = input.use { stream ->
+      packStore.importFromZipStream(
+        inputStream = stream,
+        totalHintBytes = zipBytes,
+        onProgress = onProgress,
+      )
+    }
+    onPackImported(installed)
+    return installed
+  }
+
+  private fun onPackImported(installed: InstalledModelPack) {
+    synchronized(lock) {
+      liveLiteRtTaggers.remove(installed.modelId)?.close()
+    }
+    refreshInstalledPacks()
+    if (preferences.settings.value.activeModelId == null) {
+      preferences.setActiveModelId(installed.modelId)
+    }
+  }
+
+  private fun queryUriSize(uri: Uri): Long {
+    val cursor = appContext.contentResolver.query(
+      uri,
+      arrayOf(OpenableColumns.SIZE),
+      null,
+      null,
+      null,
+    ) ?: return -1L
+    return cursor.use { c ->
+      if (c.moveToFirst()) {
+        val idx = c.getColumnIndex(OpenableColumns.SIZE)
+        if (idx >= 0 && !c.isNull(idx)) c.getLong(idx) else -1L
+      } else {
+        -1L
+      }
+    }
+  }
+
   fun activeTagger(settings: AutoTagSettings = preferences.settings.value): AutoTagger? {
     val id = settings.activeModelId ?: return null
     builtInById[id]?.let { return it }
@@ -131,6 +219,9 @@ class AutoTagManager(
     val seen = HashSet<String>()
 
     for (defaultInfo in DEFAULT_AUTO_TAG_MODEL_CATALOG) {
+      if (defaultInfo.id == PREVIEW_TAGGER_MODEL_ID && defaultInfo.id !in builtInById) {
+        continue
+      }
       seen.add(defaultInfo.id)
       val pack = installed[defaultInfo.id]
       if (pack != null) {

@@ -4,10 +4,13 @@ import android.os.SystemClock
 import androidx.activity.BackEventCompat
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -43,7 +46,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -171,7 +176,7 @@ fun PostDetailPagerScreen(
 
   // Direct references to each page's ScrollState so pull-down dismiss reads `value == 0` inside
   // pointerInput without ever reading `scrollState.value` in composition (0 recomps/frame).
-  val pageScrollStates = remember { HashMap<String, ScrollState>() }
+  val pageScrollStates = remember { mutableStateMapOf<String, ScrollState>() }
   val initialOpeningSha = remember(safeInitialPage) { posts[safeInitialPage].sha256 }
 
   // Feed live horizontal pager + vertical scroll displacement into VisitHeroOverlay during Opening
@@ -494,11 +499,12 @@ fun PostDetailPagerScreen(
     // Subtle dark dim scrim on the underlying Gallery/Search page behind the opaque Detail card
     // (matches PushLayerContainer's 0.18f black scrim, drawn purely in draw phase -> 0 recomps).
     if (visitController != null) {
+      val darkScrimScale = if (isSystemInDarkTheme()) 0.45f / 0.18f else 1f
       Box(
         modifier = Modifier
           .fillMaxSize()
           .drawBehind {
-            val scrimAlpha = visitController.backdropScrimAlpha
+            val scrimAlpha = (visitController.backdropScrimAlpha * darkScrimScale).coerceIn(0f, 1f)
             if (scrimAlpha > 0.001f) {
               drawRect(Color.Black, alpha = scrimAlpha)
             }
@@ -546,6 +552,7 @@ fun PostDetailPagerScreen(
           PostDetailTopBar(
             posts = posts,
             pagerState = pagerState,
+            pageScrollStates = pageScrollStates,
             repository = repository,
             revision = revision,
             detailCache = detailCache,
@@ -718,6 +725,7 @@ private data class RoundedRectClipShape(
 private fun PostDetailTopBar(
   posts: List<PostSummary>,
   pagerState: PagerState,
+  pageScrollStates: Map<String, ScrollState>,
   repository: VaultRepository,
   revision: Long,
   detailCache: MutableMap<String, PostDetail>,
@@ -734,62 +742,78 @@ private fun PostDetailTopBar(
   var activeDetail by remember(currentSha) {
     mutableStateOf(detailCache[currentSha])
   }
+  val isScrolled by remember(currentSha) {
+    derivedStateOf { (pageScrollStates[currentSha]?.value ?: 0) > 0 }
+  }
+  val headerBg by animateColorAsState(
+    targetValue = if (isScrolled) MaterialTheme.colorScheme.surfaceContainer else Color.Transparent,
+    label = "detailHeaderBg",
+  )
+  val dividerAlpha by animateFloatAsState(
+    targetValue = if (isScrolled) 0.24f else 0f,
+    label = "detailHeaderDivider",
+  )
 
   LaunchedEffect(currentSha, revision) {
     activeDetail = detailCache[currentSha]
       ?: repository.getPostDetail(currentSha)?.also { detailCache[currentSha] = it }
   }
 
-  TopAppBar(
-    colors = TopAppBarDefaults.topAppBarColors(
-      containerColor = Color.Transparent,
-    ),
-    navigationIcon = {
-      IconButton(onClick = onBackClick) {
-        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-      }
-    },
-    title = {
-      Column {
-        Text(
-          text = currentSummary.sha256.take(10),
-          fontFamily = FontFamily.Monospace,
-          style = MaterialTheme.typography.titleMedium,
-        )
-        if (posts.size > 1) {
+  Column {
+    TopAppBar(
+      colors = TopAppBarDefaults.topAppBarColors(
+        containerColor = headerBg,
+      ),
+      navigationIcon = {
+        IconButton(onClick = onBackClick) {
+          Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+        }
+      },
+      title = {
+        Column {
           Text(
-            text = "${currentIndex + 1} / ${posts.size}",
+            text = currentSummary.sha256.take(10),
             fontFamily = FontFamily.Monospace,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.titleMedium,
           )
+          if (posts.size > 1) {
+            Text(
+              text = "${currentIndex + 1} / ${posts.size}",
+              fontFamily = FontFamily.Monospace,
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
         }
-      }
-    },
-    actions = {
-      if (currentSummary.extension.isNotEmpty()) {
-        IconButton(onClick = onFullscreenClick) {
-          Icon(Icons.Default.Fullscreen, contentDescription = "Fullscreen zoom")
+      },
+      actions = {
+        if (currentSummary.extension.isNotEmpty()) {
+          IconButton(onClick = onFullscreenClick) {
+            Icon(Icons.Default.Fullscreen, contentDescription = "Fullscreen zoom")
+          }
         }
-      }
-      val detail = activeDetail
-      if (detail != null) {
-        IconButton(onClick = { onShareClick(detail) }) {
-          Icon(Icons.Default.Share, contentDescription = "Share image")
+        val detail = activeDetail
+        if (detail != null) {
+          IconButton(onClick = { onShareClick(detail) }) {
+            Icon(Icons.Default.Share, contentDescription = "Share image")
+          }
+          IconButton(onClick = { onToggleEditClick(detail) }) {
+            Icon(
+              Icons.Default.Edit,
+              contentDescription = "Edit metadata",
+              tint = if (isEditing) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+            )
+          }
+          IconButton(onClick = { onDeleteClick(detail) }) {
+            Icon(Icons.Default.Delete, contentDescription = "Delete post", tint = MaterialTheme.colorScheme.error)
+          }
         }
-        IconButton(onClick = { onToggleEditClick(detail) }) {
-          Icon(
-            Icons.Default.Edit,
-            contentDescription = "Edit metadata",
-            tint = if (isEditing) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-          )
-        }
-        IconButton(onClick = { onDeleteClick(detail) }) {
-          Icon(Icons.Default.Delete, contentDescription = "Delete post", tint = MaterialTheme.colorScheme.error)
-        }
-      }
-    },
-  )
+      },
+    )
+    HorizontalDivider(
+      color = MaterialTheme.colorScheme.outline.copy(alpha = dividerAlpha),
+    )
+  }
 }
 
 @Composable

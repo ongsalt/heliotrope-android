@@ -1,10 +1,15 @@
 package lt.ongsa.heliotrope.android.data.autotag
 
+import java.io.BufferedInputStream
 import java.io.BufferedReader
 import java.io.File
 import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.InputStream
 import java.io.InputStreamReader
 import java.security.MessageDigest
+import java.util.UUID
+import java.util.zip.ZipInputStream
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import lt.ongsa.heliotrope.android.domain.model.TagNamespace
@@ -140,12 +145,24 @@ fun verifyModelPackFileSha256(file: File, expectedHex: String): Boolean {
 }
 
 /**
+ * Progress snapshot emitted while copying or extracting a model pack into local app storage.
+ */
+data class ModelPackImportProgress(
+  val stage: String,
+  val copiedBytes: Long,
+  val totalBytes: Long = -1L,
+)
+
+/**
  * Discovers installed LiteRT model packs from one or more local directories (e.g. internal
  * `files/models/` and app-private external `Android/data/<pkg>/files/models/`).
  */
 class LiteRtModelPackStore(
   private val searchRoots: List<File>,
 ) {
+  val primaryInternalDir: File
+    get() = searchRoots.first()
+
   val primaryExternalDir: File?
     get() = searchRoots.lastOrNull()
 
@@ -159,7 +176,7 @@ class LiteRtModelPackStore(
       if (!root.exists() || !root.isDirectory) continue
       val children = root.listFiles()?.sortedBy { it.name } ?: continue
       for (dir in children) {
-        if (!dir.isDirectory) continue
+        if (!dir.isDirectory || dir.name.startsWith(".")) continue
         val manifestFile = File(dir, MANIFEST_FILE_NAME)
         if (!manifestFile.isFile) continue
         val pack = runCatching {
@@ -193,7 +210,244 @@ class LiteRtModelPackStore(
     return match.directory.deleteRecursively()
   }
 
+  /**
+   * Streams a `.zip` archive containing `manifest.json`, `model.tflite`, and `tags.csv` (either
+   * at zip root or inside a single subfolder) into internal storage, verifies file sizes and
+   * SHA-256 digests on the fly, and atomically installs the pack.
+   */
+  fun importFromZipStream(
+    inputStream: InputStream,
+    totalHintBytes: Long = -1L,
+    onProgress: (ModelPackImportProgress) -> Unit = {},
+  ): InstalledModelPack {
+    ensureRootsExist()
+    val installRoot = primaryInternalDir
+    val stagingDir = File(installRoot, ".import-${UUID.randomUUID()}")
+    check(stagingDir.mkdirs()) { "Failed to create staging directory" }
+
+    try {
+      val hashesByName = HashMap<String, String>()
+      val sizesByName = HashMap<String, Long>()
+      var copiedTotal = 0L
+
+      ZipInputStream(BufferedInputStream(inputStream, COPY_BUFFER_BYTES)).use { zip ->
+        val buf = ByteArray(COPY_BUFFER_BYTES)
+        while (true) {
+          val entry = zip.nextEntry ?: break
+          if (entry.isDirectory) {
+            zip.closeEntry()
+            continue
+          }
+          val normalizedPath = entry.name.replace('\\', '/')
+          if (normalizedPath.startsWith("__MACOSX/") || normalizedPath.contains("/__MACOSX/")) {
+            zip.closeEntry()
+            continue
+          }
+          val baseName = normalizedPath.substringAfterLast('/')
+          if (baseName.isEmpty() || baseName.startsWith(".") || baseName == "..") {
+            zip.closeEntry()
+            continue
+          }
+          val isPackCandidate = baseName.equals(MANIFEST_FILE_NAME, ignoreCase = true) ||
+            baseName.endsWith(".tflite", ignoreCase = true) ||
+            baseName.endsWith(".csv", ignoreCase = true)
+          if (!isPackCandidate) {
+            zip.closeEntry()
+            continue
+          }
+
+          val targetFile = File(stagingDir, baseName)
+          val digest = MessageDigest.getInstance("SHA-256")
+          var fileBytes = 0L
+          var lastReportBytes = copiedTotal
+          onProgress(ModelPackImportProgress("Extracting $baseName", copiedTotal, totalHintBytes))
+
+          FileOutputStream(targetFile).use { out ->
+            while (true) {
+              val read = zip.read(buf)
+              if (read <= 0) break
+              out.write(buf, 0, read)
+              digest.update(buf, 0, read)
+              fileBytes += read
+              copiedTotal += read
+              if (copiedTotal - lastReportBytes >= PROGRESS_STEP_BYTES) {
+                lastReportBytes = copiedTotal
+                onProgress(ModelPackImportProgress("Extracting $baseName", copiedTotal, totalHintBytes))
+              }
+            }
+          }
+          zip.closeEntry()
+          hashesByName[baseName] = digest.digest().toHexString()
+          sizesByName[baseName] = fileBytes
+        }
+      }
+
+      return finalizeStagedPack(
+        installRoot = installRoot,
+        stagingDir = stagingDir,
+        hashesByName = hashesByName,
+        sizesByName = sizesByName,
+        onProgress = onProgress,
+      )
+    } catch (t: Throwable) {
+      stagingDir.deleteRecursively()
+      throw t
+    }
+  }
+
+  /**
+   * Streams a model pack from a caller-provided file opener (e.g. SAF `DocumentFile` tree) into
+   * internal storage, verifying byte counts and SHA-256 digests on the fly.
+   */
+  fun importFromNamedStreams(
+    openStream: (fileName: String) -> InputStream?,
+    expectedTotalBytes: Long = -1L,
+    onProgress: (ModelPackImportProgress) -> Unit = {},
+  ): InstalledModelPack {
+    ensureRootsExist()
+    val installRoot = primaryInternalDir
+    val stagingDir = File(installRoot, ".import-${UUID.randomUUID()}")
+    check(stagingDir.mkdirs()) { "Failed to create staging directory" }
+
+    try {
+      val hashesByName = HashMap<String, String>()
+      val sizesByName = HashMap<String, Long>()
+      var copiedTotal = 0L
+
+      fun copyFile(fileName: String, totalBytes: Long) {
+        val src = openStream(fileName)
+          ?: throw IllegalArgumentException("Missing required file: $fileName")
+        val target = File(stagingDir, fileName)
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buf = ByteArray(COPY_BUFFER_BYTES)
+        var fileBytes = 0L
+        var lastReportBytes = copiedTotal
+        onProgress(ModelPackImportProgress("Copying $fileName", copiedTotal, totalBytes))
+        src.use { input ->
+          FileOutputStream(target).use { out ->
+            while (true) {
+              val read = input.read(buf)
+              if (read <= 0) break
+              out.write(buf, 0, read)
+              digest.update(buf, 0, read)
+              fileBytes += read
+              copiedTotal += read
+              if (copiedTotal - lastReportBytes >= PROGRESS_STEP_BYTES) {
+                lastReportBytes = copiedTotal
+                onProgress(ModelPackImportProgress("Copying $fileName", copiedTotal, totalBytes))
+              }
+            }
+          }
+        }
+        hashesByName[fileName] = digest.digest().toHexString()
+        sizesByName[fileName] = fileBytes
+      }
+
+      copyFile(MANIFEST_FILE_NAME, expectedTotalBytes)
+      val manifest = parseModelPackManifest(File(stagingDir, MANIFEST_FILE_NAME))
+      val resolvedTotal = if (expectedTotalBytes > 0L) {
+        expectedTotalBytes
+      } else {
+        (manifest.files.model.bytes + manifest.files.tags.bytes + (sizesByName[MANIFEST_FILE_NAME] ?: 0L))
+          .takeIf { it > 0L } ?: -1L
+      }
+
+      copyFile(manifest.files.tags.name, resolvedTotal)
+      copyFile(manifest.files.model.name, resolvedTotal)
+
+      return finalizeStagedPack(
+        installRoot = installRoot,
+        stagingDir = stagingDir,
+        hashesByName = hashesByName,
+        sizesByName = sizesByName,
+        onProgress = onProgress,
+      )
+    } catch (t: Throwable) {
+      stagingDir.deleteRecursively()
+      throw t
+    }
+  }
+
+  private fun finalizeStagedPack(
+    installRoot: File,
+    stagingDir: File,
+    hashesByName: Map<String, String>,
+    sizesByName: Map<String, Long>,
+    onProgress: (ModelPackImportProgress) -> Unit,
+  ): InstalledModelPack {
+    val manifestFile = File(stagingDir, MANIFEST_FILE_NAME)
+    require(manifestFile.isFile) { "Model pack is missing $MANIFEST_FILE_NAME" }
+    val manifest = parseModelPackManifest(manifestFile)
+    require(manifest.modelId.isNotBlank()) { "manifest.json has an empty modelId" }
+
+    val modelEntry = manifest.files.model
+    val tagsEntry = manifest.files.tags
+    val modelFile = File(stagingDir, modelEntry.name)
+    val tagsFile = File(stagingDir, tagsEntry.name)
+    require(modelFile.isFile) { "Model pack is missing ${modelEntry.name}" }
+    require(tagsFile.isFile) { "Model pack is missing ${tagsEntry.name}" }
+
+    val actualModelBytes = sizesByName[modelEntry.name] ?: modelFile.length()
+    val actualTagsBytes = sizesByName[tagsEntry.name] ?: tagsFile.length()
+    if (modelEntry.bytes > 0L && actualModelBytes != modelEntry.bytes) {
+      throw IllegalArgumentException(
+        "${modelEntry.name} size mismatch (expected ${modelEntry.bytes} B, got $actualModelBytes B)",
+      )
+    }
+    if (tagsEntry.bytes > 0L && actualTagsBytes != tagsEntry.bytes) {
+      throw IllegalArgumentException(
+        "${tagsEntry.name} size mismatch (expected ${tagsEntry.bytes} B, got $actualTagsBytes B)",
+      )
+    }
+
+    if (modelEntry.sha256.isNotBlank()) {
+      val actualSha = hashesByName[modelEntry.name]
+      if (actualSha == null || !actualSha.equals(modelEntry.sha256.trim(), ignoreCase = true)) {
+        throw IllegalArgumentException("${modelEntry.name} SHA-256 checksum mismatch")
+      }
+    }
+    if (tagsEntry.sha256.isNotBlank()) {
+      val actualSha = hashesByName[tagsEntry.name]
+      if (actualSha == null || !actualSha.equals(tagsEntry.sha256.trim(), ignoreCase = true)) {
+        throw IllegalArgumentException("${tagsEntry.name} SHA-256 checksum mismatch")
+      }
+    }
+
+    onProgress(
+      ModelPackImportProgress(
+        stage = "Installing ${manifest.shortName}",
+        copiedBytes = actualModelBytes + actualTagsBytes,
+        totalBytes = actualModelBytes + actualTagsBytes,
+      ),
+    )
+
+    val safeDirName = manifest.modelId.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+    val finalDir = File(installRoot, safeDirName)
+    if (finalDir.exists()) {
+      finalDir.deleteRecursively()
+    }
+    if (!stagingDir.renameTo(finalDir)) {
+      stagingDir.copyRecursively(finalDir, overwrite = true)
+      stagingDir.deleteRecursively()
+    }
+
+    val installedModel = File(finalDir, modelEntry.name)
+    val installedTags = File(finalDir, tagsEntry.name)
+    val installedManifest = File(finalDir, MANIFEST_FILE_NAME)
+    return InstalledModelPack(
+      manifest = manifest,
+      directory = finalDir,
+      modelFile = installedModel,
+      tagsFile = installedTags,
+      totalBytes = installedModel.length() + installedTags.length() + installedManifest.length(),
+    )
+  }
+
   companion object {
     const val MANIFEST_FILE_NAME = "manifest.json"
+    private const val COPY_BUFFER_BYTES = 128 * 1024
+    private const val PROGRESS_STEP_BYTES = 2 * 1024 * 1024L
   }
 }
+
+private fun ByteArray.toHexString(): String = joinToString("") { "%02x".format(it) }

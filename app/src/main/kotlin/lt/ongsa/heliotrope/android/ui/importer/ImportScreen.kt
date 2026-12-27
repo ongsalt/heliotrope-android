@@ -64,6 +64,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -702,59 +703,70 @@ fun ImportScreen(
   }
 
   val savePlan = remember(session) { computeSavePlanSummary(session) }
+  val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
 
   Box(modifier = Modifier.fillMaxSize()) {
     Scaffold(
+      modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
       topBar = {
-        TopAppBar(
-          colors = TopAppBarDefaults.topAppBarColors(
-            containerColor = MaterialTheme.colorScheme.background,
-          ),
-          navigationIcon = {
-            IconButton(onClick = ::requestExit) {
-              Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-            }
-          },
-          title = {
-            Text(
-              text = when {
-                session.items.size >= 2 -> "Import (${session.selectedCount}/${session.items.size})"
-                session.items.size == 1 -> "Import"
-                else -> "Import to Vault"
-              },
-            )
-          },
-          actions = {
-            if (session.items.isNotEmpty()) {
-              Box {
-                IconButton(onClick = { showAddMenu = true }) {
-                  Icon(Icons.Default.Add, contentDescription = "Add more images")
-                }
-                DropdownMenu(
-                  expanded = showAddMenu,
-                  onDismissRequest = { showAddMenu = false },
-                ) {
-                  DropdownMenuItem(
-                    text = { Text("Add from Photos") },
-                    leadingIcon = { Icon(Icons.Default.PhotoLibrary, contentDescription = null) },
-                    onClick = {
-                      showAddMenu = false
-                      launchPhotoPicker()
-                    },
-                  )
-                  DropdownMenuItem(
-                    text = { Text("Add Raw Files") },
-                    leadingIcon = { Icon(Icons.Default.FolderOpen, contentDescription = null) },
-                    onClick = {
-                      showAddMenu = false
-                      launchRawFilePicker()
-                    },
-                  )
+        Column {
+          TopAppBar(
+            scrollBehavior = scrollBehavior,
+            colors = TopAppBarDefaults.topAppBarColors(
+              containerColor = MaterialTheme.colorScheme.background,
+              scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+            ),
+            navigationIcon = {
+              IconButton(onClick = ::requestExit) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+              }
+            },
+            title = {
+              Text(
+                text = when {
+                  session.items.size >= 2 -> "Import (${session.selectedCount}/${session.items.size})"
+                  session.items.size == 1 -> "Import"
+                  else -> "Import to Vault"
+                },
+              )
+            },
+            actions = {
+              if (session.items.isNotEmpty()) {
+                Box {
+                  IconButton(onClick = { showAddMenu = true }) {
+                    Icon(Icons.Default.Add, contentDescription = "Add more images")
+                  }
+                  DropdownMenu(
+                    expanded = showAddMenu,
+                    onDismissRequest = { showAddMenu = false },
+                  ) {
+                    DropdownMenuItem(
+                      text = { Text("Add from Photos") },
+                      leadingIcon = { Icon(Icons.Default.PhotoLibrary, contentDescription = null) },
+                      onClick = {
+                        showAddMenu = false
+                        launchPhotoPicker()
+                      },
+                    )
+                    DropdownMenuItem(
+                      text = { Text("Add Raw Files") },
+                      leadingIcon = { Icon(Icons.Default.FolderOpen, contentDescription = null) },
+                      onClick = {
+                        showAddMenu = false
+                        launchRawFilePicker()
+                      },
+                    )
+                  }
                 }
               }
-            }
-          },
-        )
+            },
+          )
+          HorizontalDivider(
+            color = MaterialTheme.colorScheme.outline.copy(
+              alpha = 0.24f * scrollBehavior.state.overlappedFraction,
+            ),
+          )
+        }
       },
       bottomBar = {
         if (session.items.isNotEmpty()) {

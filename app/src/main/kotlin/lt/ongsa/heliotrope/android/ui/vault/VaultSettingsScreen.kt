@@ -46,6 +46,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import java.time.LocalDate
@@ -145,19 +146,31 @@ fun VaultSettingsScreen(
     }
   }
 
+  val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
+
   Scaffold(
+    modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
     topBar = {
-      TopAppBar(
-        colors = TopAppBarDefaults.topAppBarColors(
-          containerColor = MaterialTheme.colorScheme.background,
-        ),
-        navigationIcon = {
-          IconButton(onClick = onBack) {
-            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-          }
-        },
-        title = { Text("Import & Export") },
-      )
+      Column {
+        TopAppBar(
+          scrollBehavior = scrollBehavior,
+          colors = TopAppBarDefaults.topAppBarColors(
+            containerColor = MaterialTheme.colorScheme.background,
+            scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+          ),
+          navigationIcon = {
+            IconButton(onClick = onBack) {
+              Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+            }
+          },
+          title = { Text("Import & Export") },
+        )
+        HorizontalDivider(
+          color = MaterialTheme.colorScheme.outline.copy(
+            alpha = 0.24f * scrollBehavior.state.overlappedFraction,
+          ),
+        )
+      }
     },
   ) { innerPadding ->
     Column(

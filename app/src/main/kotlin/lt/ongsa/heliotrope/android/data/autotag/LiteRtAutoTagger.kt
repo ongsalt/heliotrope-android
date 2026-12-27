@@ -132,7 +132,7 @@ class LiteRtAutoTagger(
   override val activeBackend: AcceleratorBackend
     get() = resolvedBackend
 
-  // Dedicated single OS thread for LiteRT GPU/NPU context affinity.
+  // Dedicated single OS thread for LiteRT GPU context affinity.
   private val executor = Executors.newSingleThreadExecutor { runnable ->
     Thread(runnable, "heliotrope-litert-${manifest.modelId}").apply {
       isDaemon = true

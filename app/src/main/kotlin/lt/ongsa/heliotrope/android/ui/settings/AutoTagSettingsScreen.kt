@@ -1,5 +1,7 @@
 package lt.ongsa.heliotrope.android.ui.settings
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -26,11 +28,15 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -42,6 +48,7 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -54,6 +61,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -63,6 +71,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import lt.ongsa.heliotrope.android.data.autotag.AutoTagManager
 import lt.ongsa.heliotrope.android.data.autotag.AutoTagMode
+import lt.ongsa.heliotrope.android.data.autotag.ModelPackImportProgress
 import lt.ongsa.heliotrope.android.data.autotag.PredictionCacheStats
 import lt.ongsa.heliotrope.android.ui.components.ConfidenceSlider
 import lt.ongsa.heliotrope.android.ui.components.formatByteSize
@@ -83,6 +92,62 @@ fun AutoTagSettingsScreen(
   var blockInput by remember { mutableStateOf("") }
   var clearedNotice by remember { mutableStateOf<String?>(null) }
   var scanNotice by remember { mutableStateOf<String?>(null) }
+  var importError by remember { mutableStateOf<String?>(null) }
+  var importProgress by remember { mutableStateOf<ModelPackImportProgress?>(null) }
+
+  val folderPicker = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.OpenDocumentTree(),
+  ) { treeUri ->
+    if (treeUri == null) return@rememberLauncherForActivityResult
+    scanNotice = null
+    importError = null
+    importProgress = ModelPackImportProgress("Reading folder...", 0L, -1L)
+    scope.launch {
+      val result = runCatching {
+        withContext(Dispatchers.IO) {
+          autoTagManager.importPackFromFolderUri(treeUri) { progress ->
+            importProgress = progress
+          }
+        }
+      }
+      importProgress = null
+      result.fold(
+        onSuccess = { pack ->
+          scanNotice = "Imported ${pack.manifest.displayName} (${formatByteSize(pack.totalBytes)})."
+        },
+        onFailure = { err ->
+          importError = err.message ?: "Failed to import model folder"
+        },
+      )
+    }
+  }
+
+  val zipPicker = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.OpenDocument(),
+  ) { zipUri ->
+    if (zipUri == null) return@rememberLauncherForActivityResult
+    scanNotice = null
+    importError = null
+    importProgress = ModelPackImportProgress("Opening archive...", 0L, -1L)
+    scope.launch {
+      val result = runCatching {
+        withContext(Dispatchers.IO) {
+          autoTagManager.importPackFromZipUri(zipUri) { progress ->
+            importProgress = progress
+          }
+        }
+      }
+      importProgress = null
+      result.fold(
+        onSuccess = { pack ->
+          scanNotice = "Imported ${pack.manifest.displayName} (${formatByteSize(pack.totalBytes)})."
+        },
+        onFailure = { err ->
+          importError = err.message ?: "Failed to import model archive"
+        },
+      )
+    }
+  }
 
   LaunchedEffect(Unit) {
     withContext(Dispatchers.IO) { autoTagManager.refreshInstalledPacks() }
@@ -99,19 +164,31 @@ fun AutoTagSettingsScreen(
     blockInput = ""
   }
 
+  val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
+
   Scaffold(
+    modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
     topBar = {
-      TopAppBar(
-        colors = TopAppBarDefaults.topAppBarColors(
-          containerColor = MaterialTheme.colorScheme.background,
-        ),
-        navigationIcon = {
-          IconButton(onClick = onBack) {
-            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-          }
-        },
-        title = { Text("Classifier Models") },
-      )
+      Column {
+        TopAppBar(
+          scrollBehavior = scrollBehavior,
+          colors = TopAppBarDefaults.topAppBarColors(
+            containerColor = MaterialTheme.colorScheme.background,
+            scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+          ),
+          navigationIcon = {
+            IconButton(onClick = onBack) {
+              Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+            }
+          },
+          title = { Text("Classifier Models") },
+        )
+        HorizontalDivider(
+          color = MaterialTheme.colorScheme.outline.copy(
+            alpha = 0.24f * scrollBehavior.state.overlappedFraction,
+          ),
+        )
+      }
     },
   ) { innerPadding ->
     Column(
@@ -131,8 +208,8 @@ fun AutoTagSettingsScreen(
       // Model selection catalog
       AutoTagSection(title = "Active Classifier") {
         ModelRadioRow(
-          title = "Off (Disabled)",
-          subtitle = "No automatic tag suggestions",
+          title = "Off",
+          subtitle = "Disable automatic tag suggestions",
           selected = settings.activeModelId == null,
           enabled = true,
           onSelect = { autoTagManager.selectActiveModel(null) },
@@ -171,21 +248,93 @@ fun AutoTagSettingsScreen(
           modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 14.dp, vertical = 10.dp),
-          verticalArrangement = Arrangement.spacedBy(6.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-          OutlinedButton(
-            onClick = {
-              scope.launch {
-                val found = withContext(Dispatchers.IO) { autoTagManager.refreshInstalledPacks() }
-                scanNotice = "Found $found local LiteRT model pack${if (found == 1) "" else "s"}."
-              }
-            },
+          val isImporting = importProgress != null
+          Row(
             modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
           ) {
-            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
-            Text("Rescan Local Model Packs")
+            Button(
+              onClick = { folderPicker.launch(null) },
+              enabled = !isImporting,
+              modifier = Modifier.weight(1f),
+            ) {
+              Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(17.dp))
+              Spacer(Modifier.width(6.dp))
+              Text("Import Folder", style = MaterialTheme.typography.labelMedium)
+            }
+            OutlinedButton(
+              onClick = {
+                zipPicker.launch(
+                  arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"),
+                )
+              },
+              enabled = !isImporting,
+              modifier = Modifier.weight(1f),
+            ) {
+              Icon(Icons.Default.FolderZip, contentDescription = null, modifier = Modifier.size(17.dp))
+              Spacer(Modifier.width(6.dp))
+              Text("Import .zip", style = MaterialTheme.typography.labelMedium)
+            }
           }
+
+          importProgress?.let { progress ->
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+              if (progress.totalBytes > 0L) {
+                LinearProgressIndicator(
+                  progress = { (progress.copiedBytes.toFloat() / progress.totalBytes.toFloat()).coerceIn(0f, 1f) },
+                  modifier = Modifier.fillMaxWidth(),
+                )
+              } else {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+              }
+              Text(
+                text = buildString {
+                  append(progress.stage)
+                  if (progress.copiedBytes > 0L) {
+                    append(" · ")
+                    append(formatByteSize(progress.copiedBytes))
+                    if (progress.totalBytes > 0L) {
+                      append(" / ")
+                      append(formatByteSize(progress.totalBytes))
+                    }
+                  }
+                },
+                style = MaterialTheme.typography.labelSmall,
+                fontFamily = FontFamily.Monospace,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+          }
+
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+          ) {
+            Text(
+              text = "Pack needs manifest.json, model.tflite & tags.csv",
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              modifier = Modifier.weight(1f),
+            )
+            TextButton(
+              enabled = !isImporting,
+              onClick = {
+                importError = null
+                scope.launch {
+                  val found = withContext(Dispatchers.IO) { autoTagManager.refreshInstalledPacks() }
+                  scanNotice = "Found $found local LiteRT model pack${if (found == 1) "" else "s"}."
+                }
+              },
+            ) {
+              Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
+              Spacer(Modifier.width(4.dp))
+              Text("Rescan", style = MaterialTheme.typography.labelSmall)
+            }
+          }
+
           scanNotice?.let { msg ->
             Text(
               text = msg,
@@ -193,19 +342,18 @@ fun AutoTagSettingsScreen(
               color = MaterialTheme.colorScheme.primary,
             )
           }
-          if (installedPacks.isEmpty()) {
+          importError?.let { msg ->
             Text(
-              text = "Sideload path: ${autoTagManager.sideloadDirectoryHint}",
+              text = msg,
               style = MaterialTheme.typography.labelSmall,
-              fontFamily = FontFamily.Monospace,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              color = MaterialTheme.colorScheme.error,
             )
           }
         }
         SectionDivider()
         ToggleRow(
           title = "Use GPU acceleration",
-          subtitle = "Run classifier on GPU (OpenCL FP32); disable to force CPU (XNNPACK)",
+          subtitle = "Run classifier on GPU (OpenCL); disable to force CPU",
           checked = settings.useGpu,
           onCheckedChange = autoTagManager::setUseGpu,
         )
@@ -290,7 +438,7 @@ fun AutoTagSettingsScreen(
       }
 
       // Categories & Matching
-      AutoTagSection(title = "Categories & Matching") {
+      AutoTagSection(title = "Categories") {
         ToggleRow(
           title = "Artist tags",
           subtitle = "Include artist: predictions",
@@ -325,6 +473,9 @@ fun AutoTagSettingsScreen(
           checked = settings.includeRatingAsMeta,
           onCheckedChange = prefs::setIncludeRatingAsMeta,
         )
+      }
+      
+      AutoTagSection(title = "Matching") {
         SectionDivider()
         ToggleRow(
           title = "Match vault aliases",
@@ -505,7 +656,7 @@ private fun ModelRadioRow(
   ) {
     RadioButton(
       selected = selected,
-      onClick = if (enabled) onSelect else null,
+      onClick = onSelect,
       enabled = enabled,
     )
     Spacer(Modifier.width(8.dp))

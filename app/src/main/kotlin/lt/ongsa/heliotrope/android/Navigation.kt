@@ -22,6 +22,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.unit.dp
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.launch
@@ -122,8 +124,16 @@ fun MainNavigation(
   var rootSnackbar by remember { mutableStateOf<Pair<Long, String>?>(null) }
 
   val sharePostSaveAction by app.appPreferences.sharePostSaveAction.collectAsState()
+  val focusManager = LocalFocusManager.current
+  val keyboardController = LocalSoftwareKeyboardController.current
+
+  fun hideKeyboard() {
+    focusManager.clearFocus(force = true)
+    keyboardController?.hide()
+  }
 
   fun pushLayer(layer: NavLayer) {
+    hideKeyboard()
     stack.add(NavLayerEntry(layer))
   }
 
@@ -411,6 +421,8 @@ private fun GalleryLayerHost(
   val detailVisits = remember { mutableStateListOf<DetailVisitEntry>() }
   val gridState = rememberLazyGridState()
   val scope = rememberCoroutineScope()
+  val focusManager = LocalFocusManager.current
+  val keyboardController = LocalSoftwareKeyboardController.current
   val density = LocalDensity.current
   val dismissThresholdPx = with(density) { 220.dp.toPx() }
   val edgeGuardPx = with(density) { 28.dp.toPx() }
@@ -469,6 +481,8 @@ private fun GalleryLayerHost(
         externalSnackbar = externalSnackbar,
         onConsumeExternalSnackbar = onConsumeExternalSnackbar,
         onOpenPost = { queryPosts, initialIndex ->
+          focusManager.clearFocus(force = true)
+          keyboardController?.hide()
           val post = queryPosts.getOrNull(initialIndex) ?: return@GalleryScreen
           val mediaFile = app.vaultRepository.mediaFileFor(post.sha256, post.extension)
 

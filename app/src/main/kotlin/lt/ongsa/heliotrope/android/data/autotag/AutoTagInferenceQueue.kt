@@ -16,7 +16,7 @@ import kotlinx.coroutines.sync.withLock
 /**
  * Single-worker priority queue for on-device auto-tagging.
  *
- * - Runs at most ONE inference at a time so GPU/NPU memory and thermals stay bounded.
+ * - Runs at most ONE inference at a time so GPU memory and thermals stay bounded.
  * - [prioritize] promotes the currently focused image in an Import pager ahead of queued siblings.
  * - Coalesces duplicate `(sha256, modelId)` requests and serves warm hits directly from
  *   [AutoTagPredictionCache] without touching the worker.

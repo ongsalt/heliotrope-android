@@ -1,7 +1,12 @@
 package lt.ongsa.heliotrope.android.data
 
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.security.MessageDigest
 import java.util.Collections
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -274,5 +279,78 @@ class AutoTagTest {
     assertEquals(1f, rgb[3], 1e-5f)
     assertEquals(0f, rgb[4], 1e-5f)
     assertEquals(0f, rgb[5], 1e-5f)
+  }
+
+  @Test
+  fun importFromZipAndNamedStreamsVerifyIntegrity() {
+    val root = kotlin.io.path.createTempDirectory("heliotrope-import-test").toFile()
+    val store = LiteRtModelPackStore(listOf(root))
+
+    val modelBytes = ByteArray(1024) { (it % 251).toByte() }
+    val tagsBytes = "index,name,category\n0,1girl,0\n1,hatsune_miku,4\n".toByteArray(Charsets.UTF_8)
+    fun sha256(bytes: ByteArray): String =
+      MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+    val validManifest = """
+      {
+        "schemaVersion": 1,
+        "modelId": "haruka-tagger-int8",
+        "displayName": "Haruka Tagger (INT8)",
+        "shortName": "Haruka INT8",
+        "inputSizePx": 448,
+        "tagCount": 2,
+        "files": {
+          "model": { "name": "model.tflite", "bytes": ${modelBytes.size}, "sha256": "${sha256(modelBytes)}" },
+          "tags": { "name": "tags.csv", "bytes": ${tagsBytes.size}, "sha256": "${sha256(tagsBytes)}" }
+        }
+      }
+    """.trimIndent().toByteArray(Charsets.UTF_8)
+
+    // 1. Nested-folder .zip import succeeds and is discovered by scanInstalled()
+    val zipBytes = ByteArrayOutputStream().apply {
+      ZipOutputStream(this).use { zip ->
+        zip.putNextEntry(ZipEntry("haruka-tagger-int8/model.tflite"))
+        zip.write(modelBytes)
+        zip.closeEntry()
+        zip.putNextEntry(ZipEntry("haruka-tagger-int8/tags.csv"))
+        zip.write(tagsBytes)
+        zip.closeEntry()
+        zip.putNextEntry(ZipEntry("haruka-tagger-int8/manifest.json"))
+        zip.write(validManifest)
+        zip.closeEntry()
+      }
+    }.toByteArray()
+
+    val importedZip = store.importFromZipStream(ByteArrayInputStream(zipBytes), totalHintBytes = zipBytes.size.toLong())
+    assertEquals("haruka-tagger-int8", importedZip.modelId)
+    assertEquals(1, store.scanInstalled().size)
+
+    // 2. Named-stream (folder) import succeeds and replaces cleanly
+    val files = mapOf(
+      "manifest.json" to validManifest,
+      "model.tflite" to modelBytes,
+      "tags.csv" to tagsBytes,
+    )
+    val importedFolder = store.importFromNamedStreams(
+      openStream = { name -> files[name]?.let { ByteArrayInputStream(it) } },
+    )
+    assertEquals("haruka-tagger-int8", importedFolder.modelId)
+    assertEquals(1, store.scanInstalled().size)
+
+    // 3. Corrupted checksum is rejected and leaves no staging leftovers
+    val badModel = modelBytes.copyOf().also { it[0] = (it[0].toInt() xor 0xFF).toByte() }
+    val badFiles = mapOf(
+      "manifest.json" to validManifest,
+      "model.tflite" to badModel,
+      "tags.csv" to tagsBytes,
+    )
+    var failed = false
+    try {
+      store.importFromNamedStreams(openStream = { name -> badFiles[name]?.let { ByteArrayInputStream(it) } })
+    } catch (_: IllegalArgumentException) {
+      failed = true
+    }
+    assertTrue(failed)
+    assertTrue(root.listFiles().orEmpty().none { it.name.startsWith(".import-") })
   }
 }

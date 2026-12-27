@@ -52,6 +52,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -66,6 +67,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontFamily
@@ -285,7 +287,10 @@ fun GalleryScreen(
     null -> Unit
   }
 
+  val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
+
   Scaffold(
+    modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
     snackbarHost = {
       SnackbarHost(
         hostState = snackbarHostState,
@@ -329,10 +334,13 @@ fun GalleryScreen(
           },
         )
       } else {
-        TopAppBar(
-          colors = TopAppBarDefaults.topAppBarColors(
-            containerColor = MaterialTheme.colorScheme.background,
-          ),
+        Column {
+          TopAppBar(
+            scrollBehavior = scrollBehavior,
+            colors = TopAppBarDefaults.topAppBarColors(
+              containerColor = MaterialTheme.colorScheme.background,
+              scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+            ),
           navigationIcon = {
             if (onBack != null) {
               IconButton(onClick = onBack) {
@@ -388,7 +396,13 @@ fun GalleryScreen(
               Icon(Icons.Default.Settings, contentDescription = "Settings")
             }
           },
-        )
+          )
+          HorizontalDivider(
+            color = MaterialTheme.colorScheme.outline.copy(
+              alpha = 0.24f * scrollBehavior.state.overlappedFraction,
+            ),
+          )
+        }
       }
     },
     floatingActionButton = {
