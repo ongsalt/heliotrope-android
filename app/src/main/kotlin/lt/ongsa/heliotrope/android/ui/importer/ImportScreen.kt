@@ -37,6 +37,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -54,6 +55,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -66,8 +68,15 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import java.io.File
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import lt.ongsa.heliotrope.android.data.autotag.AutoTagJobState
+import lt.ongsa.heliotrope.android.data.autotag.AutoTagManager
+import lt.ongsa.heliotrope.android.data.autotag.AutoTagMode
+import lt.ongsa.heliotrope.android.data.autotag.VaultTagLookupIndex
+import lt.ongsa.heliotrope.android.data.autotag.resolveAutoTagSuggestions
 import lt.ongsa.heliotrope.android.data.remote.ExtractionStatus
 import lt.ongsa.heliotrope.android.data.remote.RemoteImageCandidate
 import lt.ongsa.heliotrope.android.data.remote.SourceExtractorRegistry
@@ -82,6 +91,7 @@ import lt.ongsa.heliotrope.android.domain.util.normalizeUrl
 import lt.ongsa.heliotrope.android.domain.util.parseTagInputs
 import lt.ongsa.heliotrope.android.domain.util.parseTweetRef
 import lt.ongsa.heliotrope.android.domain.util.suggestArtistTagFromUrl
+import lt.ongsa.heliotrope.android.ui.components.AutoTagSuggestionsTray
 import lt.ongsa.heliotrope.android.ui.components.SourcesEditorSection
 import lt.ongsa.heliotrope.android.ui.detail.FullscreenZoomableImage
 
@@ -91,6 +101,7 @@ fun ImportScreen(
   sessionId: Long,
   repository: VaultRepository,
   sourceExtractors: SourceExtractorRegistry,
+  autoTagManager: AutoTagManager,
   initialShare: IncomingSharePayload?,
   appendedShare: IncomingSharePayload?,
   onConsumeAppendedShare: () -> Unit,
@@ -129,8 +140,22 @@ fun ImportScreen(
   var showDuplicateDiffForItemId by remember(sessionId) { mutableStateOf<String?>(null) }
   var fullscreenFile by remember(sessionId) { mutableStateOf<File?>(null) }
 
+  val revision by repository.revision.collectAsState()
+  val autoTagSettings by autoTagManager.preferences.settings.collectAsState()
+  val activeTagger = remember(autoTagSettings.activeModelId) {
+    autoTagManager.activeTagger(autoTagSettings)
+  }
+  var vaultLookup by remember(sessionId) { mutableStateOf(VaultTagLookupIndex(emptyList())) }
+  val autoTagJobs = remember(sessionId) { HashMap<String, Job>() }
+
+  LaunchedEffect(revision) {
+    vaultLookup = VaultTagLookupIndex(repository.getAllTagsWithCounts(includeUnused = true))
+  }
+
   DisposableEffect(stagingDir) {
     onDispose {
+      autoTagJobs.values.forEach { it.cancel() }
+      autoTagJobs.clear()
       onBackOwnershipChanged(false)
       onHasUnsavedWorkChanged(false)
       onRegisterGesturePopGuard(null)
@@ -400,6 +425,125 @@ fun ImportScreen(
 
   val activeScope = session.effectiveScope
   val activeItem = session.activeItem
+
+  fun triggerAutoTagForItem(
+    item: StagedItemState,
+    priority: Int,
+    forceRefresh: Boolean = false,
+  ) {
+    val tagger = activeTagger ?: return
+    val ready = item.readyMedia ?: return
+    autoTagJobs.remove(item.id)?.cancel()
+
+    val cached = if (!forceRefresh) autoTagManager.queue.getCached(ready.sha256, tagger.modelId) else null
+    if (cached != null) {
+      session = updateItemAutoTag(session, item.id) { cur ->
+        cur.copy(autoTagState = AutoTagJobState.Ready(cached))
+      }
+      if (autoTagSettings.mode == AutoTagMode.AUTO_ACCEPT && item.autoAcceptAppliedForModelId != cached.modelId) {
+        val currentItem = session.items.firstOrNull { it.id == item.id }
+        if (currentItem != null) {
+          val existingKeys = effectiveTagsFor(currentItem, session.shared).mapTo(HashSet()) { it.stableKey }
+          val autoAccepted = resolveAutoTagSuggestions(
+            predictionSet = cached,
+            settings = autoTagSettings,
+            vaultLookup = vaultLookup,
+            threshold = autoTagSettings.autoAcceptThreshold,
+            excludedTagKeys = existingKeys,
+            dismissedKeys = currentItem.dismissedSuggestionKeys,
+          ).map { it.toDraftTag(cached.modelId) }
+          session = addTagsToSpecificItem(session, item.id, autoAccepted)
+          session = updateItemAutoTag(session, item.id) { it.copy(autoAcceptAppliedForModelId = cached.modelId) }
+        }
+      }
+      return
+    }
+
+    session = updateItemAutoTag(session, item.id) {
+      it.copy(autoTagState = if (priority == 0) AutoTagJobState.Running else AutoTagJobState.Queued)
+    }
+    autoTagJobs[item.id] = scope.launch {
+      try {
+        val res = autoTagManager.queue.runOrGetCached(
+          sha256 = ready.sha256,
+          file = ready.localFile,
+          tagger = tagger,
+          priority = priority,
+          forceRefresh = forceRefresh,
+        )
+        res.onSuccess { predSet ->
+          session = updateItemAutoTag(session, item.id) { it.copy(autoTagState = AutoTagJobState.Ready(predSet)) }
+          val currentSettings = autoTagManager.preferences.settings.value
+          if (currentSettings.mode == AutoTagMode.AUTO_ACCEPT) {
+            val currentItem = session.items.firstOrNull { it.id == item.id }
+            if (currentItem != null && currentItem.autoAcceptAppliedForModelId != predSet.modelId) {
+              val existingKeys = effectiveTagsFor(currentItem, session.shared).mapTo(HashSet()) { it.stableKey }
+              val autoAccepted = resolveAutoTagSuggestions(
+                predictionSet = predSet,
+                settings = currentSettings,
+                vaultLookup = vaultLookup,
+                threshold = currentSettings.autoAcceptThreshold,
+                excludedTagKeys = existingKeys,
+                dismissedKeys = currentItem.dismissedSuggestionKeys,
+              ).map { it.toDraftTag(predSet.modelId) }
+              session = addTagsToSpecificItem(session, item.id, autoAccepted)
+              session = updateItemAutoTag(session, item.id) { it.copy(autoAcceptAppliedForModelId = predSet.modelId) }
+            }
+          }
+        }.onFailure { err ->
+          session = updateItemAutoTag(session, item.id) {
+            it.copy(autoTagState = AutoTagJobState.Failed(err.message ?: "Inference failed"))
+          }
+        }
+      } catch (ce: CancellationException) {
+        throw ce
+      } finally {
+        autoTagJobs.remove(item.id)
+      }
+    }
+  }
+
+  // Prioritize active image in queue when swiping through batch pager.
+  LaunchedEffect(session.clampedActiveIndex, activeTagger?.modelId) {
+    val tagger = activeTagger ?: return@LaunchedEffect
+    val sha = session.activeItem?.readyMedia?.sha256 ?: return@LaunchedEffect
+    autoTagManager.queue.prioritize(sha, tagger.modelId, newPriority = 0)
+  }
+
+  // Auto-enqueue selected ready items when an active classifier is configured and mode != MANUAL;
+  // cancel queued work immediately if an item is unchecked or removed.
+  LaunchedEffect(session.items.map { Triple(it.id, it.selected, it.readyMedia?.sha256) }, activeTagger?.modelId, autoTagSettings.mode) {
+    val activeIds = session.items.mapTo(HashSet()) { it.id }
+    val removedKeys = autoTagJobs.keys.filterNot { it in activeIds }
+    removedKeys.forEach { id -> autoTagJobs.remove(id)?.cancel() }
+
+    val tagger = activeTagger
+    if (tagger == null) {
+      autoTagJobs.values.forEach { it.cancel() }
+      autoTagJobs.clear()
+      return@LaunchedEffect
+    }
+
+    session.items.forEachIndexed { idx, item ->
+      if (!item.selected) {
+        autoTagJobs.remove(item.id)?.cancel()
+        if (item.autoTagState is AutoTagJobState.Queued || item.autoTagState is AutoTagJobState.Running) {
+          session = updateItemAutoTag(session, item.id) { it.copy(autoTagState = AutoTagJobState.Idle) }
+        }
+        return@forEachIndexed
+      }
+      if (item.readyMedia == null) return@forEachIndexed
+      val alreadyMatchesModel = (item.autoTagState as? AutoTagJobState.Ready)?.predictionSet?.modelId == tagger.modelId
+      if (alreadyMatchesModel) return@forEachIndexed
+      if (item.id in autoTagJobs) return@forEachIndexed
+      if (autoTagSettings.mode != AutoTagMode.MANUAL) {
+        val priority = if (idx == session.clampedActiveIndex) 0 else 10 + idx
+        triggerAutoTagForItem(item, priority = priority, forceRefresh = false)
+      } else if (item.autoTagState is AutoTagJobState.Ready) {
+        session = updateItemAutoTag(session, item.id) { it.copy(autoTagState = AutoTagJobState.Idle) }
+      }
+    }
+  }
 
   // Compute visible tags/sources/note for the currently selected scope.
   val scopeInheritedTags: List<DraftTag>
@@ -687,10 +831,15 @@ fun ImportScreen(
       Column(
         modifier = Modifier
           .fillMaxSize()
-          .padding(innerPadding)
+          .padding(top = innerPadding.calculateTopPadding())
           .imePadding()
           .verticalScroll(rememberScrollState())
-          .padding(horizontal = 16.dp, vertical = 8.dp),
+          .padding(
+            start = 16.dp,
+            top = 8.dp,
+            end = 16.dp,
+            bottom = innerPadding.calculateBottomPadding() + 16.dp,
+          ),
         verticalArrangement = Arrangement.spacedBy(14.dp),
       ) {
         statusBanner?.let { msg ->
@@ -773,6 +922,8 @@ fun ImportScreen(
             }
           }
 
+          HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+
           SourcesEditorSection(
             sources = scopeSources,
             inputText = sourceInput,
@@ -796,7 +947,7 @@ fun ImportScreen(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
 
-          if (showAutoTagBanner) {
+          if (activeTagger == null && showAutoTagBanner) {
             AutoTagSetupBanner(
               onOpenSettings = onOpenAutoTagSettings,
               onDismiss = { showAutoTagBanner = false },
@@ -919,12 +1070,7 @@ fun ImportScreen(
             }
           }
 
-          if (showAutoTagBanner) {
-            AutoTagSetupBanner(
-              onOpenSettings = onOpenAutoTagSettings,
-              onDismiss = { showAutoTagBanner = false },
-            )
-          }
+          HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
 
           DraftTagEditorSection(
             title = tagSectionTitle,
@@ -948,6 +1094,168 @@ fun ImportScreen(
             onRemoveTagKey = { key -> session = removeTagFromScope(session, key) },
           )
 
+          // Auto-tag suggestions tray sits BELOW the tag input so async results & expand/collapse
+          // never shift the tag textbox vertically while typing.
+          if (activeScope != ImportEditScope.ALL_SELECTED && activeItem != null) {
+            val itemJobState = when {
+              activeTagger == null -> AutoTagJobState.Unavailable
+              activeItem.readyMedia == null -> AutoTagJobState.Idle
+              else -> activeItem.autoTagState
+            }
+            val itemThreshold = activeItem.autoTagThresholdOverride ?: autoTagSettings.suggestThreshold
+            val existingKeys = remember(activeItem, session.shared) {
+              effectiveTagsFor(activeItem, session.shared).mapTo(HashSet()) { it.stableKey }
+            }
+            val resolvedSuggestions = remember(
+              itemJobState,
+              autoTagSettings,
+              vaultLookup,
+              itemThreshold,
+              activeItem.autoTagVaultOnly,
+              existingKeys,
+              activeItem.dismissedSuggestionKeys,
+            ) {
+              val readyPred = (itemJobState as? AutoTagJobState.Ready)?.predictionSet
+              if (readyPred == null) {
+                emptyList()
+              } else {
+                resolveAutoTagSuggestions(
+                  predictionSet = readyPred,
+                  settings = autoTagSettings,
+                  vaultLookup = vaultLookup,
+                  threshold = itemThreshold,
+                  vaultOnly = activeItem.autoTagVaultOnly,
+                  excludedTagKeys = existingKeys,
+                  dismissedKeys = activeItem.dismissedSuggestionKeys,
+                )
+              }
+            }
+
+            if (activeTagger != null || showAutoTagBanner) {
+              AutoTagSuggestionsTray(
+                jobState = itemJobState,
+                modelShortName = activeTagger?.shortName,
+                suggestions = resolvedSuggestions,
+                threshold = itemThreshold,
+                vaultOnly = activeItem.autoTagVaultOnly,
+                repository = repository,
+                onThresholdChange = { next ->
+                  session = updateItemAutoTag(session, activeItem.id) {
+                    it.copy(autoTagThresholdOverride = next)
+                  }
+                },
+                onVaultOnlyChange = { next ->
+                  session = updateItemAutoTag(session, activeItem.id) {
+                    it.copy(autoTagVaultOnly = next)
+                  }
+                },
+                onRunAutoTag = { force ->
+                  triggerAutoTagForItem(activeItem, priority = 0, forceRefresh = force)
+                },
+                onAcceptSuggestion = { suggestion ->
+                  val modelId = activeTagger?.modelId ?: return@AutoTagSuggestionsTray
+                  session = addTagsToSpecificItem(session, activeItem.id, listOf(suggestion.toDraftTag(modelId)))
+                },
+                onAcceptWithNamespace = { suggestion, ns ->
+                  val modelId = activeTagger?.modelId ?: return@AutoTagSuggestionsTray
+                  session = addTagsToSpecificItem(
+                    session,
+                    activeItem.id,
+                    listOf(suggestion.toDraftTag(modelId, namespaceOverride = ns)),
+                  )
+                },
+                onAcceptMappedTag = { suggestion, existingTag ->
+                  val modelId = activeTagger?.modelId ?: return@AutoTagSuggestionsTray
+                  val draft = DraftTag.Existing(
+                    entity = existingTag,
+                    provenance = TagProvenance.AutoTagger(modelId, suggestion.confidence),
+                  )
+                  session = addTagsToSpecificItem(session, activeItem.id, listOf(draft))
+                  session = updateItemAutoTag(session, activeItem.id) {
+                    it.copy(dismissedSuggestionKeys = it.dismissedSuggestionKeys + suggestion.stableKey)
+                  }
+                },
+                onAcceptMany = { list ->
+                  val modelId = activeTagger?.modelId ?: return@AutoTagSuggestionsTray
+                  session = addTagsToSpecificItem(session, activeItem.id, list.map { it.toDraftTag(modelId) })
+                },
+                onDismissSuggestion = { suggestion ->
+                  session = updateItemAutoTag(session, activeItem.id) {
+                    it.copy(dismissedSuggestionKeys = it.dismissedSuggestionKeys + suggestion.stableKey)
+                  }
+                },
+                onBlockTag = { rawName -> autoTagManager.preferences.blockTag(rawName) },
+                onOpenSetup = onOpenAutoTagSettings,
+              )
+            }
+          } else if (activeScope == ImportEditScope.ALL_SELECTED && activeTagger != null) {
+            val selectedItems = session.items.filter { it.selected && it.readyMedia != null }
+            val readyItems = selectedItems.filter {
+              (it.autoTagState as? AutoTagJobState.Ready)?.predictionSet?.modelId == activeTagger.modelId
+            }
+            val highCutoff = maxOf(autoTagSettings.suggestThreshold, 0.80f)
+            Surface(
+              shape = RoundedCornerShape(10.dp),
+              color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+              border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+              ) {
+                Column(modifier = Modifier.weight(1f)) {
+                  Text(
+                    text = "Batch Auto-Tag · ${activeTagger.shortName}",
+                    style = MaterialTheme.typography.labelMedium,
+                  )
+                  Text(
+                    text = "${readyItems.size}/${selectedItems.size} selected tagged",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                }
+                if (readyItems.size < selectedItems.size) {
+                  TextButton(
+                    onClick = {
+                      selectedItems.forEachIndexed { idx, it ->
+                        triggerAutoTagForItem(it, priority = 10 + idx, forceRefresh = false)
+                      }
+                    },
+                  ) {
+                    Text("Tag all", style = MaterialTheme.typography.labelSmall)
+                  }
+                }
+                if (readyItems.isNotEmpty()) {
+                  TextButton(
+                    onClick = {
+                      var updated = session
+                      for (item in readyItems) {
+                        val pred = (item.autoTagState as? AutoTagJobState.Ready)?.predictionSet ?: continue
+                        val existing = effectiveTagsFor(item, updated.shared).mapTo(HashSet()) { it.stableKey }
+                        val toAdd = resolveAutoTagSuggestions(
+                          predictionSet = pred,
+                          settings = autoTagSettings,
+                          vaultLookup = vaultLookup,
+                          threshold = highCutoff,
+                          excludedTagKeys = existing,
+                          dismissedKeys = item.dismissedSuggestionKeys,
+                        ).map { it.toDraftTag(pred.modelId) }
+                        updated = addTagsToSpecificItem(updated, item.id, toAdd)
+                      }
+                      session = updated
+                    },
+                  ) {
+                    Text("Accept ≥80% all", style = MaterialTheme.typography.labelSmall)
+                  }
+                }
+              }
+            }
+          }
+
+          HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+
           SourcesEditorSection(
             sources = scopeSources,
             inputText = sourceInput,
@@ -964,6 +1272,8 @@ fun ImportScreen(
               }
             },
           )
+
+          HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
 
           Column {
             Text(noteSectionTitle, style = MaterialTheme.typography.titleSmall)

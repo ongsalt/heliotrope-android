@@ -155,4 +155,33 @@ class BatchImportTest {
     // Skipped img1 must NOT have ignored_tag
     assertNull(repo.findExistingTag(ParsedTagInput(null, "ignored_tag")))
   }
+
+  @Test
+  fun batchAddPostTagsAppliesPerPostDraftsAtomicallyAndDeduplicatesNewTags() = runTest {
+    val repo = createRepo()
+    val p1 = repo.importFile(fakePng(21), "image/png", "21.png", tags = emptyList(), sources = emptyList(), note = null, nowMillis = 1000L)
+    val p2 = repo.importFile(fakePng(22), "image/png", "22.png", tags = emptyList(), sources = emptyList(), note = null, nowMillis = 1001L)
+
+    val revBefore = repo.revision.value
+    val linksAdded = repo.batchAddPostTags(
+      mapOf(
+        p1.sha256 to listOf(
+          BatchImportTagDraft.Pending(ParsedTagInput(TagNamespace.GENERAL, "portrait")),
+          BatchImportTagDraft.Pending(ParsedTagInput(TagNamespace.CHARACTER, "miku")),
+        ),
+        p2.sha256 to listOf(
+          BatchImportTagDraft.Pending(ParsedTagInput(TagNamespace.GENERAL, "portrait")),
+          BatchImportTagDraft.Pending(ParsedTagInput(TagNamespace.CHARACTER, "rin")),
+        ),
+      ),
+      nowMillis = 2000L,
+    )
+
+    assertEquals(4, linksAdded)
+    assertEquals(revBefore + 1, repo.revision.value)
+    // portrait created once, plus miku and rin = 3 unique tags
+    assertEquals(3, repo.getStats().tagCount)
+    assertEquals(setOf("portrait", "character:miku"), repo.getPostDetail(p1.sha256)!!.tags.map { it.displayText }.toSet())
+    assertEquals(setOf("portrait", "character:rin"), repo.getPostDetail(p2.sha256)!!.tags.map { it.displayText }.toSet())
+  }
 }

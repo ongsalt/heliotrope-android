@@ -830,6 +830,14 @@ fun DraftTagChip(
           fontFamily = FontFamily.Monospace,
         )
         Spacer(Modifier.width(5.dp))
+      } else if (tag.provenance is TagProvenance.AutoTagger) {
+        Icon(
+          imageVector = Icons.Default.AutoAwesome,
+          contentDescription = "Auto-tagged",
+          tint = accent.copy(alpha = 0.85f),
+          modifier = Modifier.size(13.dp),
+        )
+        Spacer(Modifier.width(4.dp))
       }
       Text(
         text = tag.displayText,

@@ -178,6 +178,7 @@ fun MainNavigation(
                   onPushTagSearch = ::pushTagSearch,
                   onOpenImport = { startFreshImport(null) },
                   onOpenSettings = { pushLayer(NavLayer.Settings()) },
+                  onOpenAutoTagSettings = { pushLayer(NavLayer.AutoTagSettings()) },
                   externalSnackbar = rootSnackbar,
                   onConsumeExternalSnackbar = { rootSnackbar = null },
                 )
@@ -197,6 +198,7 @@ fun MainNavigation(
                     onPushTagSearch = ::pushTagSearch,
                     onOpenImport = { startFreshImport(null) },
                     onOpenSettings = { pushLayer(NavLayer.Settings()) },
+                    onOpenAutoTagSettings = { pushLayer(NavLayer.AutoTagSettings()) },
                   )
                 }
               }
@@ -219,6 +221,7 @@ fun MainNavigation(
                   sessionId = layer.sessionId,
                   repository = app.vaultRepository,
                   sourceExtractors = app.sourceExtractors,
+                  autoTagManager = app.autoTagManager,
                   initialShare = activeShareForImport?.takeIf { it.id == layer.sessionId },
                   appendedShare = appendedShareForImport,
                   onConsumeAppendedShare = { appendedShareForImport = null },
@@ -255,6 +258,7 @@ fun MainNavigation(
                   repository = app.vaultRepository,
                   sourceExtractors = app.sourceExtractors,
                   appPreferences = app.appPreferences,
+                  autoTagManager = app.autoTagManager,
                   onBack = requestPop,
                   onOpenTags = { pushLayer(NavLayer.Tags()) },
                   onOpenVaultPortability = { pushLayer(NavLayer.VaultPortability()) },
@@ -270,7 +274,10 @@ fun MainNavigation(
                 onStartClosing = { entry.isClosing = true },
                 onPopped = { removeLayer(entry.id) },
               ) { requestPop ->
-                AutoTagSettingsScreen(onBack = requestPop)
+                AutoTagSettingsScreen(
+                  autoTagManager = app.autoTagManager,
+                  onBack = requestPop,
+                )
               }
             }
 
@@ -317,8 +324,10 @@ fun MainNavigation(
                   sha256 = layer.sha256,
                   isTopLayer = isTopActiveLayer,
                   repository = app.vaultRepository,
+                  autoTagManager = app.autoTagManager,
                   onBack = requestPop,
                   onTagClick = ::pushTagSearch,
+                  onOpenAutoTagSettings = { pushLayer(NavLayer.AutoTagSettings()) },
                   onSubModeChanged = { entry.hasInteractiveChild = it },
                 )
               }
@@ -391,6 +400,7 @@ private fun GalleryLayerHost(
   onPushTagSearch: (TagEntity) -> Unit,
   onOpenImport: () -> Unit,
   onOpenSettings: () -> Unit,
+  onOpenAutoTagSettings: () -> Unit,
   externalSnackbar: Pair<Long, String>? = null,
   onConsumeExternalSnackbar: () -> Unit = {},
 ) {
@@ -446,6 +456,7 @@ private fun GalleryLayerHost(
     ) {
       GalleryScreen(
         repository = app.vaultRepository,
+        autoTagManager = app.autoTagManager,
         activeFilters = activeFilters,
         onActiveFiltersChange = { activeFilters = it },
         gridState = gridState,
@@ -506,6 +517,7 @@ private fun GalleryLayerHost(
         },
         onOpenImport = onOpenImport,
         onOpenSettings = onOpenSettings,
+        onOpenAutoTagSettings = onOpenAutoTagSettings,
         onBack = onBackLayer,
       )
 
@@ -520,8 +532,10 @@ private fun GalleryLayerHost(
               initialIndex = visit.initialIndex,
               isTopLayer = isVisitTopInteractive,
               repository = app.vaultRepository,
+              autoTagManager = app.autoTagManager,
               onBack = { removeVisit(visit) },
               onTagClick = onPushTagSearch,
+              onOpenAutoTagSettings = onOpenAutoTagSettings,
               onCurrentPageChanged = { pageIndex, _ ->
                 if (visit.controller.isInteractive) {
                   val visible = gridState.layoutInfo.visibleItemsInfo.any { it.index == pageIndex }

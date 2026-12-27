@@ -30,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.LabelOff
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Deselect
@@ -72,6 +73,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import kotlinx.coroutines.launch
+import lt.ongsa.heliotrope.android.data.autotag.AutoTagManager
 import lt.ongsa.heliotrope.android.data.repository.VaultRepository
 import lt.ongsa.heliotrope.android.domain.model.PostSummary
 import lt.ongsa.heliotrope.android.domain.model.SearchFilter
@@ -85,6 +87,7 @@ import lt.ongsa.heliotrope.android.ui.components.TagSuggestionsDropdown
 private enum class BatchDialogType {
   AddTags,
   RemoveTags,
+  AutoTag,
   Delete,
 }
 
@@ -94,11 +97,13 @@ private class FocusFlag(var isFocused: Boolean = false)
 @Composable
 fun GalleryScreen(
   repository: VaultRepository,
+  autoTagManager: AutoTagManager,
   activeFilters: List<SearchFilter>,
   onActiveFiltersChange: (List<SearchFilter>) -> Unit,
   onOpenPost: (posts: List<PostSummary>, initialIndex: Int) -> Unit,
   onOpenImport: () -> Unit,
   onOpenSettings: () -> Unit,
+  onOpenAutoTagSettings: () -> Unit = onOpenSettings,
   gridState: LazyGridState = rememberLazyGridState(),
   allowSelectionBack: Boolean = true,
   onSelectionModeChanged: (Boolean) -> Unit = {},
@@ -189,8 +194,9 @@ fun GalleryScreen(
     BatchDialogType.AddTags -> {
       val targetShas = selectedShas
       BatchAddTagsDialog(
-        selectedCount = targetShas.size,
+        selectedShas = targetShas,
         repository = repository,
+        autoTagManager = autoTagManager,
         onDismiss = { activeBatchDialog = null },
         onConfirm = { tagsToAdd ->
           activeBatchDialog = null
@@ -202,6 +208,32 @@ fun GalleryScreen(
               "Added ${tagsToAdd.size} ${if (tagsToAdd.size == 1) "tag" else "tags"} across $count ${if (count == 1) "post" else "posts"}"
             } else {
               "Selected posts already had those tags"
+            }
+            snackbarHostState.showSnackbar(msg)
+          }
+        },
+      )
+    }
+
+    BatchDialogType.AutoTag -> {
+      val targetShas = selectedShas
+      BatchAutoTagDialog(
+        selectedShas = targetShas,
+        repository = repository,
+        autoTagManager = autoTagManager,
+        onOpenAutoTagSettings = {
+          clearSelection()
+          onOpenAutoTagSettings()
+        },
+        onDismiss = { activeBatchDialog = null },
+        onApplied = { linksAdded, postsTouched ->
+          activeBatchDialog = null
+          clearSelection()
+          scope.launch {
+            val msg = if (linksAdded > 0) {
+              "Applied $linksAdded auto-tag${if (linksAdded == 1) "" else "s"} across $postsTouched post${if (postsTouched == 1) "" else "s"}"
+            } else {
+              "Selected posts already had all predicted tags"
             }
             snackbarHostState.showSnackbar(msg)
           }
@@ -511,29 +543,32 @@ fun GalleryScreen(
           shadowElevation = 8.dp,
         ) {
           Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            horizontalArrangement = Arrangement.spacedBy(0.dp),
           ) {
             TextButton(onClick = { activeBatchDialog = BatchDialogType.AddTags }) {
-              Icon(Icons.Default.NewLabel, contentDescription = null, modifier = Modifier.size(18.dp))
-              Spacer(Modifier.width(6.dp))
-              Text("Add tag")
+              Icon(Icons.Default.NewLabel, contentDescription = null, modifier = Modifier.size(17.dp))
+              Spacer(Modifier.width(4.dp))
+              Text("Add", style = MaterialTheme.typography.labelMedium)
             }
             TextButton(onClick = { activeBatchDialog = BatchDialogType.RemoveTags }) {
-              Icon(Icons.AutoMirrored.Filled.LabelOff, contentDescription = null, modifier = Modifier.size(18.dp))
-              Spacer(Modifier.width(6.dp))
-              Text("Remove tag")
+              Icon(Icons.AutoMirrored.Filled.LabelOff, contentDescription = null, modifier = Modifier.size(17.dp))
+              Spacer(Modifier.width(4.dp))
+              Text("Remove", style = MaterialTheme.typography.labelMedium)
             }
-            TextButton(onClick = { activeBatchDialog = BatchDialogType.Delete }) {
+            TextButton(onClick = { activeBatchDialog = BatchDialogType.AutoTag }) {
+              Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(17.dp))
+              Spacer(Modifier.width(4.dp))
+              Text("Auto-tag", style = MaterialTheme.typography.labelMedium)
+            }
+            IconButton(onClick = { activeBatchDialog = BatchDialogType.Delete }) {
               Icon(
                 Icons.Default.Delete,
-                contentDescription = null,
+                contentDescription = "Delete selected",
                 tint = MaterialTheme.colorScheme.error,
-                modifier = Modifier.size(18.dp),
+                modifier = Modifier.size(20.dp),
               )
-              Spacer(Modifier.width(6.dp))
-              Text("Delete", color = MaterialTheme.colorScheme.error)
             }
           }
         }

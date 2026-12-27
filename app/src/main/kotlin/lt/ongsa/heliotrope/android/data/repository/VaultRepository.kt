@@ -901,6 +901,90 @@ class VaultRepository(
   }
 
   /**
+   * Atomically applies per-post tag drafts (existing or pending) across multiple posts in ONE
+   * op-log append, ONE SQLite transaction, and ONE revision bump (used by Gallery Batch Auto-Tag).
+   * Returns total post-tag links added.
+   */
+  suspend fun batchAddPostTags(
+    tagsByPostSha: Map<String, Collection<BatchImportTagDraft>>,
+    nowMillis: Long = System.currentTimeMillis(),
+  ): Int = withContext(Dispatchers.IO) {
+    ensureReady()
+    if (tagsByPostSha.isEmpty()) return@withContext 0
+
+    val deviceId = opLogStore.deviceId()
+    val ops = ArrayList<VaultOp>()
+    val pendingTagCache = HashMap<Pair<TagNamespace, String>, TagEntity>()
+    var linksAdded = 0
+
+    fun resolveDraft(draft: BatchImportTagDraft): TagEntity = when (draft) {
+      is BatchImportTagDraft.Existing -> draft.entity
+      is BatchImportTagDraft.Pending -> {
+        val normName = normalizeTagName(draft.input.name)
+        require(normName.isNotEmpty()) { "Tag name cannot be blank" }
+        if (draft.input.explicitNamespace != null) {
+          index.findTagByExact(draft.input.explicitNamespace, normName)
+            ?: index.findTagsMatchingTerm(normName, draft.input.explicitNamespace).firstOrNull()
+        } else {
+          index.findTagsMatchingTerm(normName, namespace = null).firstOrNull()
+        } ?: run {
+          val ns = draft.input.effectiveNamespace
+          val key = ns to normName
+          pendingTagCache[key] ?: run {
+            val tagId = "tag_${nextUlid(nowMillis)}"
+            ops.add(
+              VaultOp(
+                opId = nextUlid(nowMillis),
+                ts = nowMillis,
+                deviceId = deviceId,
+                type = VaultOpType.TAG_UPSERT,
+                tagId = tagId,
+                tagNamespace = ns.key,
+                tagName = normName,
+                createdAt = nowMillis,
+              ),
+            )
+            TagEntity(id = tagId, namespace = ns, name = normName, aliases = emptyList()).also {
+              pendingTagCache[key] = it
+            }
+          }
+        }
+      }
+    }
+
+    for ((sha, drafts) in tagsByPostSha) {
+      if (drafts.isEmpty()) continue
+      val current = index.getPostDetail(sha) ?: continue
+      val existingIds = current.tags.mapTo(HashSet()) { it.id }
+      val resolved = drafts.map(::resolveDraft).distinctBy { it.id }
+      for (tag in resolved) {
+        if (tag.id !in existingIds) {
+          ops.add(
+            VaultOp(
+              opId = nextUlid(nowMillis),
+              ts = nowMillis,
+              deviceId = deviceId,
+              type = VaultOpType.POST_TAG_ADD,
+              postSha256 = sha,
+              tagId = tag.id,
+              tagNamespace = tag.namespace.key,
+              tagName = tag.name,
+            ),
+          )
+          linksAdded++
+        }
+      }
+    }
+
+    if (ops.isNotEmpty()) {
+      opLogStore.appendLocalOps(ops)
+      index.applyOps(ops)
+      _revision.value++
+    }
+    linksAdded
+  }
+
+  /**
    * Atomically removes [tagIds] from every active post in [postShas] that currently has them
    * in a single op-log append, index transaction, and revision bump. Returns links removed.
    */

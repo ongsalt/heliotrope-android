@@ -429,12 +429,21 @@ stateDiagram-v2
    - Inside `PostMetadataEditForm`, add an `"Auto-tag"` trigger row directly above `TagEditorSection`.
    - Tapping runs inference via the same `AutoTagInferenceQueue` (instant cache hit if recently tagged!) and renders `AutoTagSuggestionsTray` right inside the edit form, excluding tags already on the post.
    - Accepted suggestions enter the edit form's draft list and commit normally via `VaultRepository.updatePostMetadata()` when the user taps **Save**.
-2. **Gallery Multi-Select Batch Auto-Tag ([GalleryScreen.kt](../app/src/main/kotlin/lt/ongsa/heliotrope/android/ui/gallery/GalleryScreen.kt)):**
-   - Add a `✦ Auto-tag` action to the floating selection action pill alongside `Add`, `Remove`, and `Delete` (using compact labels or icon+short-label layout so all 4 fit cleanly on 360–392dp widths like `courbet`).
-   - Opens a **Batch Auto-Tag Bottom Sheet** with 3 clean steps:
-     1. **Configure:** Shows selected count (`N posts`), active model, threshold slider (default `0.75`), and option `"Skip posts that already have ≥ K tags"`.
-     2. **Running:** Cancelable progress bar (`7 / 24 · ~11s remaining`), running on the bounded single-worker queue.
-     3. **Aggregated Review before Commit:** Shows every predicted tag with how many selected posts matched (`character:hatsune_miku · 12 posts`, `blue_eyes · 19 posts`), checked by default — user can uncheck any unwanted/noisy tag across the whole batch (or switch to a per-post stepper) and tap **`Apply X tags to N posts`** (single atomic `VaultRepository.batchAddTags` call!).
+2. **Gallery Multi-Select ([GalleryScreen.kt](../app/src/main/kotlin/lt/ongsa/heliotrope/android/ui/gallery/GalleryScreen.kt)):**
+   Two complementary batch surfaces serve distinct workflows:
+   - **Shared `Add tag` Dialog (`BatchAddTagsDialog`) — Toggleable Shared Suggestions (Zero Layout Shift):**
+     - Applies chosen tags to **all** `N` selected posts. When a classifier model is installed and `"Auto-suggest in batch Add Tag"` is enabled (Settings toggle + inline cancel/off toggle in the dialog), shows a compact **`Suggested for selection`** tray **strictly below** the tag input field and accepted chips (so typing/editing never shifts vertically).
+     - **Zero incremental layout shift:** Never streams or re-sorts chips while the user is looking/tapping!
+       - **Cache-first:** Checks `(sha256, modelId)` prediction cache for all `N` posts first (`< 10 ms`). If all are cached, renders the aggregated suggestions immediately in one stable pass.
+       - **Single-pass reveal for uncached posts:** While uncached posts run, shows only a fixed-height 1-line progress bar (`"Analyzing 3 / 6…"` + `Cancel`). Chips reveal **once** when analysis completes. If cached chips were already visible while remaining posts finish, shows a non-shifting header pill (`"8 more analyzed · Refresh"`) so the chip grid never jumps under the user's finger.
+     - **Latency cap via representative sampling:** Automatically infers at most **`6` uncached posts** (evenly spaced across the selection) so suggestions arrive in ~1 s on flagship / ~4 s on mid-range SoCs, labeled `"Based on 6 / 24 posts · Analyze all"` if the user wants full coverage.
+     - **Shared-relevance filtering:** Surfaces tags recurring across the analyzed posts (e.g. `character:hatsune_miku · 5/6`) and hides tags already present on every selected post.
+   - **Per-Post `✦ Auto-tag` Batch Sheet (Individualized ML Tagging):**
+     - Add a `✦ Auto-tag` action to the floating selection action pill alongside `Add`, `Remove`, and `Delete` (using compact labels or icon+short-label layout so all 4 fit cleanly on 360–392dp widths like `courbet`).
+     - Unlike `Add tag` (which stamps the same tags onto all posts), this tags **each post with its own predictions** in 3 clean steps:
+       1. **Configure:** Shows selected count (`N posts`), active model, threshold slider (default `0.75`), and option `"Skip posts that already have ≥ K tags"`.
+       2. **Running:** Cancelable progress bar (`7 / 24 · ~11s remaining`), running on the bounded single-worker queue.
+       3. **Aggregated Review before Commit:** Shows every predicted tag with how many selected posts matched (`character:hatsune_miku · 12 posts`, `blue_eyes · 19 posts`), checked by default — user can uncheck any unwanted/noisy tag across the whole batch (or switch to a per-post stepper) and tap **`Apply X tags to N posts`** (single atomic `VaultRepository.batchAddTags` / per-post batch op-log commit!).
 
 ---
 
@@ -500,6 +509,7 @@ Model packs and inference settings live on their own dedicated **`Classifier Mod
   - Default display threshold (`0.35`) & auto-accept threshold (`0.85`).
   - Per-namespace toggles: `Character`, `Copyright` (if supported by pack), `General`, `Rating as meta:` (off by default).
   - **Vault alias & canonical matching** (on by default).
+  - **Auto-suggest in batch Add Tag** toggle (on by default when a model is installed; controls whether `BatchAddTagsDialog` runs cache-first + sampled suggestions automatically).
   - **Blocked ML Tags** editor (quick chip list of tags the auto-tagger will never suggest).
   - **Diagnostics card:** active delegate (`NPU` / `GPU` / `CPU`), last observed inference time (`e.g. 165 ms`), and `"Clear prediction cache"`.
 

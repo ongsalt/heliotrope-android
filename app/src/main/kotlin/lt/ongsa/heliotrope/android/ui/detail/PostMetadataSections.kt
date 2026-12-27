@@ -27,16 +27,32 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import java.io.File
+import kotlinx.coroutines.launch
+import lt.ongsa.heliotrope.android.data.autotag.AutoTagJobState
+import lt.ongsa.heliotrope.android.data.autotag.AutoTagManager
+import lt.ongsa.heliotrope.android.data.autotag.VaultTagLookupIndex
+import lt.ongsa.heliotrope.android.data.autotag.resolveAutoTagSuggestions
+import lt.ongsa.heliotrope.android.data.repository.VaultRepository
+import lt.ongsa.heliotrope.android.domain.model.ParsedTagInput
 import lt.ongsa.heliotrope.android.domain.model.PostDetail
 import lt.ongsa.heliotrope.android.domain.model.TagEntity
 import lt.ongsa.heliotrope.android.domain.model.TagNamespace
 import lt.ongsa.heliotrope.android.domain.model.TagWithCount
+import lt.ongsa.heliotrope.android.ui.components.AutoTagSuggestionsTray
 import lt.ongsa.heliotrope.android.ui.components.BooruTagChip
 import lt.ongsa.heliotrope.android.ui.components.SourcesEditorSection
 import lt.ongsa.heliotrope.android.ui.components.TagEditorSection
@@ -164,6 +180,10 @@ fun PostMetadataView(
 
 @Composable
 fun PostMetadataEditForm(
+  postSha256: String,
+  mediaFile: File?,
+  repository: VaultRepository,
+  autoTagManager: AutoTagManager?,
   tags: List<TagEntity>,
   tagInput: String,
   tagSuggestions: List<TagWithCount>,
@@ -173,11 +193,13 @@ fun PostMetadataEditForm(
   onTagInputChange: (String) -> Unit,
   onCommitTags: () -> Unit,
   onSelectTagSuggestion: (TagEntity) -> Unit,
+  onAcceptAutoTagSuggestions: (List<TagEntity>) -> Unit,
   onRemoveTag: (TagEntity) -> Unit,
   onSourceInputChange: (String) -> Unit,
   onAddSource: () -> Unit,
   onRemoveSource: (String) -> Unit,
   onNoteChange: (String) -> Unit,
+  onOpenAutoTagSettings: (() -> Unit)? = null,
   onCancel: () -> Unit,
   onSave: () -> Unit,
 ) {
@@ -191,6 +213,112 @@ fun PostMetadataEditForm(
     onRemoveTag = onRemoveTag,
   )
 
+  if (autoTagManager != null && mediaFile != null) {
+    val scope = rememberCoroutineScope()
+    val settings by autoTagManager.preferences.settings.collectAsState()
+    val revision by repository.revision.collectAsState()
+    val activeTagger = remember(settings.activeModelId) { autoTagManager.activeTagger(settings) }
+
+    var vaultLookup by remember { mutableStateOf(VaultTagLookupIndex(emptyList())) }
+    var thresholdOverride by remember(postSha256) { mutableStateOf<Float?>(null) }
+    var vaultOnly by remember(postSha256) { mutableStateOf(false) }
+    var dismissedKeys by remember(postSha256) { mutableStateOf<Set<String>>(emptySet()) }
+    var jobState by remember(postSha256, activeTagger?.modelId) {
+      val initial = when {
+        activeTagger == null -> AutoTagJobState.Unavailable
+        else -> autoTagManager.queue.getCached(postSha256, activeTagger.modelId)
+          ?.let { AutoTagJobState.Ready(it) }
+          ?: AutoTagJobState.Idle
+      }
+      mutableStateOf(initial)
+    }
+
+    LaunchedEffect(revision) {
+      vaultLookup = VaultTagLookupIndex(repository.getAllTagsWithCounts(includeUnused = true))
+    }
+
+    val effectiveThreshold = thresholdOverride ?: settings.suggestThreshold
+    val existingKeys = remember(tags) { tags.mapTo(HashSet()) { "id:${it.id}" } }
+    val resolvedSuggestions = remember(
+      jobState,
+      settings,
+      vaultLookup,
+      effectiveThreshold,
+      vaultOnly,
+      existingKeys,
+      dismissedKeys,
+    ) {
+      val pred = (jobState as? AutoTagJobState.Ready)?.predictionSet ?: return@remember emptyList()
+      resolveAutoTagSuggestions(
+        predictionSet = pred,
+        settings = settings,
+        vaultLookup = vaultLookup,
+        threshold = effectiveThreshold,
+        vaultOnly = vaultOnly,
+        excludedTagKeys = existingKeys,
+        dismissedKeys = dismissedKeys,
+      )
+    }
+
+    AutoTagSuggestionsTray(
+      jobState = jobState,
+      modelShortName = activeTagger?.shortName,
+      suggestions = resolvedSuggestions,
+      threshold = effectiveThreshold,
+      vaultOnly = vaultOnly,
+      repository = repository,
+      onThresholdChange = { thresholdOverride = it },
+      onVaultOnlyChange = { vaultOnly = it },
+      onRunAutoTag = { force ->
+        val tagger = activeTagger ?: return@AutoTagSuggestionsTray
+        jobState = AutoTagJobState.Running
+        scope.launch {
+          val res = autoTagManager.queue.runOrGetCached(
+            sha256 = postSha256,
+            file = mediaFile,
+            tagger = tagger,
+            priority = 0,
+            forceRefresh = force,
+          )
+          jobState = res.fold(
+            onSuccess = { AutoTagJobState.Ready(it) },
+            onFailure = { AutoTagJobState.Failed(it.message ?: "Inference failed") },
+          )
+        }
+      },
+      onAcceptSuggestion = { item ->
+        scope.launch {
+          val resolved = item.matchedTag
+            ?: repository.resolveOrCreateTag(ParsedTagInput(item.effectiveNamespace, item.effectiveName))
+          onAcceptAutoTagSuggestions(listOf(resolved))
+        }
+      },
+      onAcceptWithNamespace = { item, ns ->
+        scope.launch {
+          val resolved = repository.resolveOrCreateTag(ParsedTagInput(ns, item.effectiveName))
+          onAcceptAutoTagSuggestions(listOf(resolved))
+        }
+      },
+      onAcceptMappedTag = { item, existingTag ->
+        dismissedKeys = dismissedKeys + item.stableKey
+        onAcceptAutoTagSuggestions(listOf(existingTag))
+      },
+      onAcceptMany = { list ->
+        scope.launch {
+          val resolved = list.map { item ->
+            item.matchedTag ?: repository.resolveOrCreateTag(ParsedTagInput(item.effectiveNamespace, item.effectiveName))
+          }
+          onAcceptAutoTagSuggestions(resolved)
+        }
+      },
+      onDismissSuggestion = { item -> dismissedKeys = dismissedKeys + item.stableKey },
+      onBlockTag = { rawName -> autoTagManager.preferences.blockTag(rawName) },
+      onOpenSetup = onOpenAutoTagSettings,
+    )
+  }
+
+  HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+
   SourcesEditorSection(
     sources = sources,
     inputText = sourceInput,
@@ -198,6 +326,8 @@ fun PostMetadataEditForm(
     onAddSource = onAddSource,
     onRemoveSource = onRemoveSource,
   )
+
+  HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
 
   Column {
     Text("Note", style = MaterialTheme.typography.titleSmall)

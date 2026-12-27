@@ -1,6 +1,8 @@
 package lt.ongsa.heliotrope.android.ui.importer
 
 import java.io.File
+import lt.ongsa.heliotrope.android.data.autotag.AutoTagJobState
+import lt.ongsa.heliotrope.android.data.autotag.ResolvedAutoTagSuggestion
 import lt.ongsa.heliotrope.android.data.remote.RemoteImageCandidate
 import lt.ongsa.heliotrope.android.data.remote.SourceExtractionResult
 import lt.ongsa.heliotrope.android.data.repository.BatchImportRequest
@@ -122,6 +124,11 @@ data class StagedItemState(
   val localSources: List<String> = emptyList(),
   val excludedSharedSources: Set<String> = emptySet(),
   val localNoteOverride: String? = null,
+  val autoTagState: AutoTagJobState = AutoTagJobState.Idle,
+  val autoTagThresholdOverride: Float? = null,
+  val autoTagVaultOnly: Boolean = false,
+  val dismissedSuggestionKeys: Set<String> = emptySet(),
+  val autoAcceptAppliedForModelId: String? = null,
 ) {
   val readyMedia: StagedMediaState.Ready?
     get() = media as? StagedMediaState.Ready
@@ -695,3 +702,47 @@ fun buildBatchImportRequests(
 
 private fun ImportSessionState.replaceItem(updated: StagedItemState): ImportSessionState =
   copy(items = items.map { if (it.id == updated.id) updated else it })
+
+fun ResolvedAutoTagSuggestion.toDraftTag(
+  modelId: String,
+  namespaceOverride: TagNamespace? = null,
+): DraftTag {
+  val provenance = TagProvenance.AutoTagger(modelId = modelId, confidence = confidence)
+  return if (namespaceOverride == null && matchedTag != null) {
+    DraftTag.Existing(matchedTag, provenance)
+  } else {
+    val targetNs = namespaceOverride ?: effectiveNamespace
+    DraftTag.Pending(
+      input = ParsedTagInput(explicitNamespace = targetNs, name = effectiveName),
+      provenance = provenance,
+    )
+  }
+}
+
+fun updateItemAutoTag(
+  state: ImportSessionState,
+  itemId: String,
+  transform: (StagedItemState) -> StagedItemState,
+): ImportSessionState =
+  state.copy(items = state.items.map { if (it.id == itemId) transform(it) else it })
+
+fun addTagsToSpecificItem(
+  state: ImportSessionState,
+  itemId: String,
+  incoming: List<DraftTag>,
+): ImportSessionState {
+  if (incoming.isEmpty()) return state
+  if (state.items.size <= 1) {
+    return addTagsToScope(state, incoming)
+  }
+  val target = state.items.firstOrNull { it.id == itemId } ?: return state
+  val sharedKeys = state.shared.tags.mapTo(HashSet()) { it.stableKey }
+  val incomingKeys = incoming.mapTo(HashSet()) { it.stableKey }
+  val restored = incomingKeys intersect target.excludedSharedTagKeys
+  val localToAdd = incoming.filterNot { it.stableKey in sharedKeys }
+  val updated = target.copy(
+    excludedSharedTagKeys = target.excludedSharedTagKeys - restored,
+    localTags = (target.localTags + localToAdd).distinctBy { it.stableKey },
+  )
+  return state.replaceItem(updated)
+}

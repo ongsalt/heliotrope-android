@@ -83,6 +83,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import lt.ongsa.heliotrope.android.data.autotag.AutoTagManager
 import lt.ongsa.heliotrope.android.data.repository.VaultRepository
 import lt.ongsa.heliotrope.android.domain.model.PostDetail
 import lt.ongsa.heliotrope.android.domain.model.PostSummary
@@ -113,8 +114,10 @@ fun PostDetailPagerScreen(
   initialIndex: Int,
   isTopLayer: Boolean = true,
   repository: VaultRepository,
+  autoTagManager: AutoTagManager? = null,
   onBack: () -> Unit,
   onTagClick: (TagEntity) -> Unit,
+  onOpenAutoTagSettings: (() -> Unit)? = null,
   onCurrentPageChanged: (index: Int, post: PostSummary) -> Unit = { _, _ -> },
   onSubModeChanged: (Boolean) -> Unit = {},
 ) {
@@ -389,7 +392,7 @@ fun PostDetailPagerScreen(
         val startedInViewport = down.position.y >= viewportTop
         val startedAtTop = (pageScrollStates[currentSha]?.value ?: 0) == 0
         val hitBounds = visitController.heroOverlayRect ?: visitController.detailHeroBounds
-        val startedOnHero = hitBounds?.contains(down.position) == true
+        val startedOnHero = startedInViewport && hitBounds?.contains(down.position) == true
 
         val touchSlop = viewConfiguration.touchSlop
         val velocityTracker = VelocityTracker()
@@ -616,6 +619,7 @@ fun PostDetailPagerScreen(
               pagerState = pagerState,
               summary = summary,
               repository = repository,
+              autoTagManager = autoTagManager,
               revision = revision,
               detailCache = detailCache,
               isEditing = isPageEditing,
@@ -643,6 +647,10 @@ fun PostDetailPagerScreen(
                 editTagSuggestions = emptyList()
                 editTags = (editTags + t).distinctBy { it.id }
               },
+              onAcceptAutoTagSuggestions = { added ->
+                editTags = (editTags + added).distinctBy { it.id }
+              },
+              onOpenAutoTagSettings = onOpenAutoTagSettings,
               onRemoveTag = { t -> editTags = editTags.filterNot { it.id == t.id } },
               onSourceInputChange = { editSourceInput = it },
               onAddSource = { commitEditSource() },
@@ -792,6 +800,7 @@ private fun PostDetailPageBody(
   pagerState: PagerState,
   summary: PostSummary,
   repository: VaultRepository,
+  autoTagManager: AutoTagManager?,
   revision: Long,
   detailCache: MutableMap<String, PostDetail>,
   isEditing: Boolean,
@@ -807,6 +816,8 @@ private fun PostDetailPageBody(
   onTagInputChange: (String) -> Unit,
   onCommitTags: () -> Unit,
   onSelectTagSuggestion: (TagEntity) -> Unit,
+  onAcceptAutoTagSuggestions: (List<TagEntity>) -> Unit,
+  onOpenAutoTagSettings: (() -> Unit)?,
   onRemoveTag: (TagEntity) -> Unit,
   onSourceInputChange: (String) -> Unit,
   onAddSource: () -> Unit,
@@ -893,6 +904,10 @@ private fun PostDetailPageBody(
       ) {
         if (isEditing) {
           PostMetadataEditForm(
+            postSha256 = current.sha256,
+            mediaFile = mediaFile,
+            repository = repository,
+            autoTagManager = autoTagManager,
             tags = editTags,
             tagInput = editTagInput,
             tagSuggestions = editTagSuggestions,
@@ -902,11 +917,13 @@ private fun PostDetailPageBody(
             onTagInputChange = onTagInputChange,
             onCommitTags = onCommitTags,
             onSelectTagSuggestion = onSelectTagSuggestion,
+            onAcceptAutoTagSuggestions = onAcceptAutoTagSuggestions,
             onRemoveTag = onRemoveTag,
             onSourceInputChange = onSourceInputChange,
             onAddSource = onAddSource,
             onRemoveSource = onRemoveSource,
             onNoteChange = onNoteChange,
+            onOpenAutoTagSettings = onOpenAutoTagSettings,
             onCancel = onCancelEdit,
             onSave = { onSaveEdit(current) },
           )
@@ -931,8 +948,10 @@ fun PostDetailScreen(
   sha256: String,
   isTopLayer: Boolean = true,
   repository: VaultRepository,
+  autoTagManager: AutoTagManager? = null,
   onBack: () -> Unit,
   onTagClick: (TagEntity) -> Unit,
+  onOpenAutoTagSettings: (() -> Unit)? = null,
   onSubModeChanged: (Boolean) -> Unit = {},
 ) {
   var loaded by remember(sha256) { mutableStateOf<PostDetail?>(null) }
@@ -982,8 +1001,10 @@ fun PostDetailScreen(
       initialIndex = 0,
       isTopLayer = isTopLayer,
       repository = repository,
+      autoTagManager = autoTagManager,
       onBack = onBack,
       onTagClick = onTagClick,
+      onOpenAutoTagSettings = onOpenAutoTagSettings,
       onSubModeChanged = onSubModeChanged,
     )
   }

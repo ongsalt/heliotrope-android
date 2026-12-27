@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.ComponentCallbacks2
 import java.io.File
 import kotlin.concurrent.thread
+import lt.ongsa.heliotrope.android.data.autotag.AutoTagManager
 import lt.ongsa.heliotrope.android.data.index.SqliteVaultIndex
 import lt.ongsa.heliotrope.android.data.oplog.OpLogStore
 import lt.ongsa.heliotrope.android.data.prefs.AppPreferences
@@ -35,6 +36,8 @@ class HeliotropeApp : Application() {
     private set
   lateinit var appPreferences: AppPreferences
     private set
+  lateinit var autoTagManager: AutoTagManager
+    private set
 
   override fun onCreate() {
     super.onCreate()
@@ -53,6 +56,7 @@ class HeliotropeApp : Application() {
     safPortability = SafPortabilityBridge(this, opLogStore, blobStore, sqliteIndex, portability)
     sourceExtractors = defaultSourceExtractorRegistry()
     appPreferences = AppPreferences(this)
+    autoTagManager = AutoTagManager(this, cacheDir)
 
     // Sweep orphaned import staging directories left behind by process death (>24h old).
     val stagingRoot = File(cacheDir, "import_staging")

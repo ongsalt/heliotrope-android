@@ -45,6 +45,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import lt.ongsa.heliotrope.android.data.autotag.AutoTagManager
 import lt.ongsa.heliotrope.android.data.prefs.AppPreferences
 import lt.ongsa.heliotrope.android.data.prefs.SharePostSaveAction
 import lt.ongsa.heliotrope.android.data.remote.SourceExtractorRegistry
@@ -58,6 +59,7 @@ fun SettingsScreen(
   repository: VaultRepository,
   sourceExtractors: SourceExtractorRegistry,
   appPreferences: AppPreferences,
+  autoTagManager: AutoTagManager,
   onBack: () -> Unit,
   onOpenTags: () -> Unit,
   onOpenVaultPortability: () -> Unit,
@@ -65,6 +67,7 @@ fun SettingsScreen(
 ) {
   val revision by repository.revision.collectAsState()
   val sharePostSaveAction by appPreferences.sharePostSaveAction.collectAsState()
+  val autoTagSettings by autoTagManager.preferences.settings.collectAsState()
   var stats by remember { mutableStateOf<VaultStats?>(null) }
 
   LaunchedEffect(revision) {
@@ -133,10 +136,16 @@ fun SettingsScreen(
 
       // Auto-Tagging & Models
       SettingsSection(title = "Auto-Tagging") {
+        val activeModel = autoTagManager.modelInfoFor(autoTagSettings.activeModelId)
+        val autoTagSubtitle = if (activeModel != null) {
+          "${activeModel.displayName} · ${autoTagSettings.mode.label}"
+        } else {
+          "Off · Tap to enable classifier & thresholds"
+        }
         SettingsNavRow(
           icon = Icons.Default.AutoAwesome,
           title = "Classifier Models & Auto-Tagging",
-          subtitle = "No model installed · On-device taggers & thresholds",
+          subtitle = autoTagSubtitle,
           onClick = onOpenAutoTagSettings,
         )
       }
