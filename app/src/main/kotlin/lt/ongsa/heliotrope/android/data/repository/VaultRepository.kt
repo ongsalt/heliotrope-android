@@ -31,6 +31,36 @@ data class SavedPostResult(
   val mergedIntoExisting: Boolean,
 )
 
+enum class ImportDuplicateAction {
+  IMPORT_NEW,
+  SKIP,
+  MERGE_METADATA,
+}
+
+sealed interface BatchImportTagDraft {
+  data class Existing(val entity: TagEntity) : BatchImportTagDraft
+  data class Pending(val input: ParsedTagInput) : BatchImportTagDraft
+}
+
+data class BatchImportRequest(
+  val sourceFile: File,
+  val mimeTypeHint: String?,
+  val originalFilename: String?,
+  val dimensionsHint: ImageDimensions? = null,
+  val tags: Collection<BatchImportTagDraft>,
+  val sources: Collection<String>,
+  val note: String?,
+  val importMethod: String? = null,
+  val duplicateAction: ImportDuplicateAction = ImportDuplicateAction.IMPORT_NEW,
+)
+
+data class BatchImportResult(
+  val savedShas: List<String>,
+  val newCount: Int,
+  val mergedCount: Int,
+  val skippedCount: Int,
+)
+
 sealed interface TagMutationResult {
   data class Success(val tag: TagEntity) : TagMutationResult
   data class Conflict(val existingTag: TagEntity) : TagMutationResult
@@ -114,6 +144,22 @@ class VaultRepository(
       SearchFilter.ByTag(matches.first())
     } else {
       SearchFilter.ByTerm(term = input.name, namespace = input.explicitNamespace)
+    }
+  }
+
+  /**
+   * Read-only lookup resolving a [ParsedTagInput] to an existing [TagEntity] (by canonical name
+   * or alias) without creating a new tag or writing to the op-log.
+   */
+  suspend fun findExistingTag(input: ParsedTagInput): TagEntity? = withContext(Dispatchers.IO) {
+    ensureReady()
+    val normName = normalizeTagName(input.name)
+    if (normName.isEmpty()) return@withContext null
+    if (input.explicitNamespace != null) {
+      index.findTagByExact(input.explicitNamespace, normName)
+        ?: index.findTagsMatchingTerm(normName, input.explicitNamespace).firstOrNull()
+    } else {
+      index.findTagsMatchingTerm(normName, namespace = null).firstOrNull()
     }
   }
 
@@ -493,6 +539,195 @@ class VaultRepository(
     }
 
     SavedPostResult(sha256 = stored.sha256, mergedIntoExisting = alreadyActive)
+  }
+
+  /**
+   * Atomically imports a batch of staged images in ONE op-log append, ONE SQLite transaction,
+   * and ONE revision bump.
+   *
+   * - Resolves/creates [BatchImportTagDraft.Pending] tags once across the entire batch (zero
+   *   duplicate `TAG_UPSERT` ops when multiple images introduce the same new tag).
+   * - Assigns deterministic monotonic `createdAt` offsets so multi-image tweets and batch imports
+   *   preserve their exact visual order under `SortOrder.NEWEST`.
+   * - Respects per-item [ImportDuplicateAction] (`SKIP`, `MERGE_METADATA`, `IMPORT_NEW`).
+   */
+  suspend fun importBatch(
+    requests: List<BatchImportRequest>,
+    nowMillis: Long = System.currentTimeMillis(),
+  ): BatchImportResult = withContext(Dispatchers.IO) {
+    ensureReady()
+    if (requests.isEmpty()) {
+      return@withContext BatchImportResult(emptyList(), newCount = 0, mergedCount = 0, skippedCount = 0)
+    }
+
+    val deviceId = opLogStore.deviceId()
+    val ops = ArrayList<VaultOp>()
+    val pendingTagCache = HashMap<Pair<TagNamespace, String>, TagEntity>()
+    val savedShas = ArrayList<String>()
+    val storedForThumbs = ArrayList<Pair<String, File>>()
+    var newCount = 0
+    var mergedCount = 0
+    var skippedCount = 0
+
+    fun resolveDraftTagInBatch(draft: BatchImportTagDraft): TagEntity {
+      return when (draft) {
+        is BatchImportTagDraft.Existing -> draft.entity
+        is BatchImportTagDraft.Pending -> {
+          val normName = normalizeTagName(draft.input.name)
+          require(normName.isNotEmpty()) { "Tag name cannot be blank" }
+
+          if (draft.input.explicitNamespace != null) {
+            index.findTagByExact(draft.input.explicitNamespace, normName)?.let { return it }
+            index.findTagsMatchingTerm(normName, draft.input.explicitNamespace).firstOrNull()?.let { return it }
+          } else {
+            index.findTagsMatchingTerm(normName, namespace = null).firstOrNull()?.let { return it }
+          }
+
+          val ns = draft.input.effectiveNamespace
+          val cacheKey = ns to normName
+          pendingTagCache[cacheKey]?.let { return it }
+
+          val tagId = "tag_${nextUlid(nowMillis)}"
+          ops.add(
+            VaultOp(
+              opId = nextUlid(nowMillis),
+              ts = nowMillis,
+              deviceId = deviceId,
+              type = VaultOpType.TAG_UPSERT,
+              tagId = tagId,
+              tagNamespace = ns.key,
+              tagName = normName,
+              createdAt = nowMillis,
+            ),
+          )
+          TagEntity(id = tagId, namespace = ns, name = normName, aliases = emptyList()).also {
+            pendingTagCache[cacheKey] = it
+          }
+        }
+      }
+    }
+
+    val actionable = requests.filter { it.duplicateAction != ImportDuplicateAction.SKIP }
+    skippedCount += requests.size - actionable.size
+
+    val seenNewShasInBatch = HashSet<String>()
+    actionable.forEachIndexed { idx, req ->
+      val stored = blobStore.storeFile(
+        sourceFile = req.sourceFile,
+        mimeTypeHint = req.mimeTypeHint,
+        originalFilename = req.originalFilename,
+        dimensionsHint = req.dimensionsHint,
+      )
+      val alreadyActiveInIndex = index.hasActivePost(stored.sha256)
+      val alreadyAddedInBatch = stored.sha256 in seenNewShasInBatch
+      val alreadyActive = alreadyActiveInIndex || alreadyAddedInBatch
+
+      if (alreadyActive && req.duplicateAction == ImportDuplicateAction.SKIP) {
+        skippedCount++
+        return@forEachIndexed
+      }
+
+      // Preserve visual order: item #0 gets the largest createdAt so NEWEST shows #0 -> #N-1.
+      val itemTs = nowMillis + (actionable.size - 1 - idx).toLong()
+
+      if (!alreadyActive) {
+        seenNewShasInBatch.add(stored.sha256)
+        newCount++
+        ops.add(
+          VaultOp(
+            opId = nextUlid(itemTs),
+            ts = itemTs,
+            deviceId = deviceId,
+            type = VaultOpType.POST_UPSERT,
+            postSha256 = stored.sha256,
+            mimeType = stored.mimeType,
+            ext = stored.extension,
+            width = stored.width,
+            height = stored.height,
+            fileSize = stored.fileSize,
+            originalFilename = req.originalFilename,
+            importMethod = req.importMethod,
+            createdAt = itemTs,
+          ),
+        )
+        storedForThumbs.add(stored.sha256 to stored.file)
+      } else {
+        mergedCount++
+      }
+
+      val cleanNote = req.note?.trim()?.takeIf { it.isNotEmpty() }
+      if (cleanNote != null) {
+        ops.add(
+          VaultOp(
+            opId = nextUlid(itemTs),
+            ts = itemTs,
+            deviceId = deviceId,
+            type = VaultOpType.POST_SET_NOTE,
+            postSha256 = stored.sha256,
+            note = cleanNote,
+          ),
+        )
+      }
+
+      val resolvedTags = req.tags
+        .map(::resolveDraftTagInBatch)
+        .distinctBy { it.id }
+      for (tag in resolvedTags) {
+        ops.add(
+          VaultOp(
+            opId = nextUlid(itemTs),
+            ts = itemTs,
+            deviceId = deviceId,
+            type = VaultOpType.POST_TAG_ADD,
+            postSha256 = stored.sha256,
+            tagId = tag.id,
+            tagNamespace = tag.namespace.key,
+            tagName = tag.name,
+          ),
+        )
+      }
+
+      for (rawSource in req.sources) {
+        val cleanUrl = normalizeUrl(rawSource)
+        if (cleanUrl.isNotEmpty()) {
+          ops.add(
+            VaultOp(
+              opId = nextUlid(itemTs),
+              ts = itemTs,
+              deviceId = deviceId,
+              type = VaultOpType.POST_SOURCE_ADD,
+              postSha256 = stored.sha256,
+              sourceUrl = cleanUrl,
+            ),
+          )
+        }
+      }
+
+      if (stored.sha256 !in savedShas) {
+        savedShas.add(stored.sha256)
+      }
+    }
+
+    if (ops.isNotEmpty()) {
+      opLogStore.appendLocalOps(ops)
+      index.applyOps(ops)
+      _revision.value++
+    }
+
+    for ((sha, file) in storedForThumbs) {
+      try {
+        thumbnailStore?.getOrCreate(sha, file)
+      } catch (_: Throwable) {
+        // Lazy regeneration will retry when scrolled into view.
+      }
+    }
+
+    BatchImportResult(
+      savedShas = savedShas,
+      newCount = newCount,
+      mergedCount = mergedCount,
+      skippedCount = skippedCount,
+    )
   }
 
   suspend fun updatePostMetadata(

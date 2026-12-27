@@ -56,6 +56,8 @@ fun PushLayerContainer(
   childHandlesBack: Boolean,
   onStartClosing: () -> Unit,
   onPopped: () -> Unit,
+  hasPopGuard: Boolean = false,
+  onBeforeGesturePop: (() -> Boolean)? = null,
   content: @Composable (requestAnimatedPop: () -> Unit) -> Unit,
 ) {
   BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -93,8 +95,16 @@ fun PushLayerContainer(
       }
     }
 
-    fun commitPop(targetSign: Float = 1f, velocityX: Float = 0f) {
+    fun commitPop(
+      targetSign: Float = 1f,
+      velocityX: Float = 0f,
+      fromGesture: Boolean = false,
+    ) {
       if (phase == PushLayerPhase.Closing) return
+      if (fromGesture && onBeforeGesturePop?.invoke() == false) {
+        animateToRest(velocityX = 0f)
+        return
+      }
       // Mark logically closed SYNCHRONOUSLY on Frame 0 so Back & gesture ownership hands off
       // immediately to the next active layer underneath while this layer slides out visually.
       phase = PushLayerPhase.Closing
@@ -149,7 +159,7 @@ fun PushLayerContainer(
             lastDx = dx
             velocityTracker.addPosition(SystemClock.uptimeMillis(), Offset(dx, 0f))
           }
-          liveOffsetX = dx
+          liveOffsetX = if (hasPopGuard) applyPopGuardResistance(dx, widthPx) else dx
         }
         val vx = velocityTracker.calculateVelocity().x
         val finalX = currentOffsetX()
@@ -157,7 +167,7 @@ fun PushLayerContainer(
           abs(finalX) > 2f -> if (finalX < 0f) -1f else 1f
           else -> lastSign
         }
-        commitPop(targetSign = exitSign, velocityX = vx)
+        commitPop(targetSign = exitSign, velocityX = vx, fromGesture = true)
       } catch (_: CancellationException) {
         animateToRest(velocityX = velocityTracker.calculateVelocity().x)
       }
@@ -166,7 +176,7 @@ fun PushLayerContainer(
     // Full-page rightward swipe dismiss; mid-air interception depends strictly on drag direction
     // (vertical scrolling, leftward drags, and touch-and-hold always pass untouched to children).
     val pageSwipeMod = if (canHandleBackAndSwipe) {
-      Modifier.pointerInput(widthPx) {
+      Modifier.pointerInput(widthPx, hasPopGuard) {
         awaitEachGesture {
           val down = awaitFirstDown(requireUnconsumed = false)
           if (phase == PushLayerPhase.Closing) return@awaitEachGesture
@@ -175,7 +185,8 @@ fun PushLayerContainer(
           velocityTracker.addPosition(down.uptimeMillis, down.position)
 
           var lockedSwipe = false
-          var startOffsetX = 0f
+          var startRawOffsetX = 0f
+          var currentRawOffsetX = 0f
           var dragOriginX = down.position.x
 
           while (true) {
@@ -204,9 +215,15 @@ fun PushLayerContainer(
                 if (isRightSwipe) {
                   activeJob?.cancel()
                   activeJob = null
-                  startOffsetX = currentOffsetX()
+                  val curVisualX = currentOffsetX()
+                  startRawOffsetX = if (hasPopGuard) {
+                    invertPopGuardResistance(curVisualX, widthPx)
+                  } else {
+                    curVisualX
+                  }
+                  currentRawOffsetX = startRawOffsetX
                   dragOriginX = change.position.x
-                  liveOffsetX = startOffsetX
+                  liveOffsetX = curVisualX
                   phase = PushLayerPhase.Dragging
                   lockedSwipe = true
                   change.consume()
@@ -217,17 +234,22 @@ fun PushLayerContainer(
               }
             } else {
               change.consume()
-              liveOffsetX = (startOffsetX + (change.position.x - dragOriginX)).coerceAtLeast(0f)
+              currentRawOffsetX = (startRawOffsetX + (change.position.x - dragOriginX)).coerceAtLeast(0f)
+              liveOffsetX = if (hasPopGuard) {
+                applyPopGuardResistance(currentRawOffsetX, widthPx)
+              } else {
+                currentRawOffsetX
+              }
             }
           }
 
           if (lockedSwipe) {
-            val finalX = currentOffsetX()
             val vx = velocityTracker.calculateVelocity().x
-            if (shouldCommitPageSlideDismiss(finalX, vx, widthPx)) {
-              commitPop(targetSign = 1f, velocityX = vx)
+            val commitDistance = if (hasPopGuard) currentRawOffsetX else currentOffsetX()
+            if (shouldCommitPageSlideDismiss(commitDistance, vx, widthPx)) {
+              commitPop(targetSign = 1f, velocityX = vx, fromGesture = true)
             } else {
-              animateToRest(velocityX = vx)
+              animateToRest(velocityX = if (hasPopGuard) vx * 0.35f else vx)
             }
           }
         }
@@ -267,4 +289,28 @@ fun PushLayerContainer(
       content { commitPop(targetSign = 1f) }
     }
   }
+}
+
+private const val POP_GUARD_INITIAL_GAIN = 0.42f
+private const val POP_GUARD_MAX_TRAVEL_FRACTION = 0.26f
+
+/**
+ * Progressive rubber-band resistance for guarded pages (e.g. Import with unsaved work):
+ * starts at ~0.42x speed and asymptotes toward 26% of screen width so the user immediately feels
+ * that a discard guard is active.
+ */
+private fun applyPopGuardResistance(rawDx: Float, widthPx: Float): Float {
+  val sign = if (rawDx < 0f) -1f else 1f
+  val scaled = abs(rawDx) * POP_GUARD_INITIAL_GAIN
+  val maxTravel = (widthPx * POP_GUARD_MAX_TRAVEL_FRACTION).coerceAtLeast(1f)
+  return sign * (scaled / (1f + scaled / maxTravel))
+}
+
+/** Exact inverse of [applyPopGuardResistance] for jump-free mid-air catch during snap-back. */
+private fun invertPopGuardResistance(visualDx: Float, widthPx: Float): Float {
+  val sign = if (visualDx < 0f) -1f else 1f
+  val maxTravel = (widthPx * POP_GUARD_MAX_TRAVEL_FRACTION).coerceAtLeast(1f)
+  val clamped = abs(visualDx).coerceAtMost(maxTravel * 0.95f)
+  val raw = clamped / (POP_GUARD_INITIAL_GAIN * (1f - clamped / maxTravel))
+  return sign * raw
 }

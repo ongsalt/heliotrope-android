@@ -63,6 +63,7 @@ class MainActivity : ComponentActivity() {
             app = app,
             incomingShare = share,
             onConsumeIncomingShare = { incomingShareFlow.value = null },
+            onReturnToShareCaller = { moveTaskToBack(true) },
           )
         }
       }

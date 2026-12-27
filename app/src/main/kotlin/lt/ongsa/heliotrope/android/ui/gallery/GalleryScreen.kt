@@ -28,16 +28,15 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.Label
 import androidx.compose.material.icons.automirrored.filled.LabelOff
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Deselect
-import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.NewLabel
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -99,11 +98,12 @@ fun GalleryScreen(
   onActiveFiltersChange: (List<SearchFilter>) -> Unit,
   onOpenPost: (posts: List<PostSummary>, initialIndex: Int) -> Unit,
   onOpenImport: () -> Unit,
-  onOpenTags: () -> Unit,
-  onOpenVaultSettings: () -> Unit,
+  onOpenSettings: () -> Unit,
   gridState: LazyGridState = rememberLazyGridState(),
   allowSelectionBack: Boolean = true,
   onSelectionModeChanged: (Boolean) -> Unit = {},
+  externalSnackbar: Pair<Long, String>? = null,
+  onConsumeExternalSnackbar: () -> Unit = {},
   onBack: (() -> Unit)? = null,
 ) {
   val scope = rememberCoroutineScope()
@@ -142,6 +142,12 @@ fun GalleryScreen(
 
   BackHandler(enabled = allowSelectionBack && isSelectionMode) {
     clearSelection()
+  }
+
+  LaunchedEffect(externalSnackbar?.first) {
+    val msg = externalSnackbar?.second ?: return@LaunchedEffect
+    onConsumeExternalSnackbar()
+    snackbarHostState.showSnackbar(msg)
   }
 
   LaunchedEffect(revision, activeFilters, sortOrder) {
@@ -344,18 +350,10 @@ fun GalleryScreen(
             IconButton(
               onClick = {
                 dismissKeyboard()
-                onOpenTags()
+                onOpenSettings()
               },
             ) {
-              Icon(Icons.AutoMirrored.Filled.Label, contentDescription = "Browse and manage tags")
-            }
-            IconButton(
-              onClick = {
-                dismissKeyboard()
-                onOpenVaultSettings()
-              },
-            ) {
-              Icon(Icons.Default.FolderZip, contentDescription = "Vault export and import")
+              Icon(Icons.Default.Settings, contentDescription = "Settings")
             }
           },
         )

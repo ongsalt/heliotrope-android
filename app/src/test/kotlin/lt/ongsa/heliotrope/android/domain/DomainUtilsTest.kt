@@ -63,6 +63,13 @@ class DomainUtilsTest {
 
     val pixiv = normalizeUrl("https://www.pixiv.net/en/artworks/12345?utm_source=twitter&p=2")
     assertEquals("https://www.pixiv.net/en/artworks/12345?p=2", pixiv)
+
+    val photoUrl = "https://x.com/Some_Artist/status/1842123456789/photo/3?s=20"
+    val photoRef = parseTweetRef(photoUrl)
+    assertNotNull(photoRef)
+    assertEquals(3, photoRef!!.photoIndex)
+    assertEquals("https://x.com/Some_Artist/status/1842123456789", photoRef.canonicalUrl)
+    assertEquals("https://x.com/Some_Artist/status/1842123456789", normalizeUrl(photoUrl))
   }
 
   @Test

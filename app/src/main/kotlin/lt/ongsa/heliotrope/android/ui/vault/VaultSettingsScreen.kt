@@ -156,7 +156,7 @@ fun VaultSettingsScreen(
             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
           }
         },
-        title = { Text("Vault & Portability") },
+        title = { Text("Import & Export") },
       )
     },
   ) { innerPadding ->

@@ -8,6 +8,8 @@ data class TweetRef(
   val tweetId: String,
   val username: String?,
   val rawUrl: String,
+  /** Optional 1-based photo index (`1..4`) parsed from `.../status/<id>/photo/<N>`. */
+  val photoIndex: Int? = null,
 ) {
   val canonicalUrl: String
     get() = "https://x.com/${username ?: "i"}/status/$tweetId"
@@ -15,7 +17,7 @@ data class TweetRef(
 
 private val urlRegex = Regex("""https?://[^\s<>"]+""", RegexOption.IGNORE_CASE)
 private val tweetUrlRegex = Regex(
-  """https?://(?:(?:www|mobile|m)\.)?(?:twitter\.com|x\.com|fxtwitter\.com|fixupx\.com|vxtwitter\.com|fixvx\.com|twittpr\.com)/(?:([A-Za-z0-9_]{1,30})|i/web)/status(?:es)?/(\d+)""",
+  """https?://(?:(?:www|mobile|m)\.)?(?:twitter\.com|x\.com|fxtwitter\.com|fixupx\.com|vxtwitter\.com|fixvx\.com|twittpr\.com)/(?:([A-Za-z0-9_]{1,30})|i/web)/status(?:es)?/(\d+)(?:/photo/([1-4]))?""",
   RegexOption.IGNORE_CASE,
 )
 private val handleSanitizeRegex = Regex("""[^a-z0-9_]""")
@@ -43,7 +45,8 @@ fun parseTweetRef(textOrUrl: String): TweetRef? {
   val rawUser = match.groupValues[1].ifBlank { null }
   val user = if (rawUser.equals("i", ignoreCase = true)) null else rawUser
   val id = match.groupValues[2]
-  return TweetRef(tweetId = id, username = user, rawUrl = match.value)
+  val photoIndex = match.groupValues.getOrNull(3)?.toIntOrNull()
+  return TweetRef(tweetId = id, username = user, rawUrl = match.value, photoIndex = photoIndex)
 }
 
 fun normalizeUrl(rawUrl: String): String {

@@ -31,7 +31,7 @@ flowchart TD
     A["1. Open Dialog / Modal (Delete confirm, Tag editor)"]
     B["2. Detail Sub-Mode (Fullscreen zoom, Metadata Edit form)"]
     C["3. Top Interactive DetailVisit on Top Active GalleryLayer"]
-    D["4. Top Active Pushed NavLayer (Search Gallery / Import / Tags / Vault / StandalonePost)"]
+    D["4. Top Active Pushed NavLayer (Search Gallery / Import / Settings / AutoTagSettings / Tags / VaultPortability / StandalonePost)"]
     E["5. Android OS Default (Exit / Background App at Root Gallery)"]
 
     A --> B --> C --> D --> E
@@ -43,7 +43,7 @@ Because Compose runs `SideEffect`s in pre-order (outer/lower composables first, 
 
 ## 3. Primitive A: `PushLayer` State Machine (`PushLayerContainer`)
 
-Applies to pushed Search `Gallery`, `Import`, `Tags`, `VaultSettings`, and `StandalonePost`.
+Applies to pushed Search `Gallery`, `Import`, `Settings`, `AutoTagSettings`, `Tags`, `VaultPortability`, and `StandalonePost`.
 
 ```mermaid
 stateDiagram-v2

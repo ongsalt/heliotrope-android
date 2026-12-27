@@ -240,7 +240,7 @@ fun TagSuggestionsDropdown(
   }
 }
 
-internal class AboveOrBelowFieldPositionProvider(
+class AboveOrBelowFieldPositionProvider(
   private val gapPx: Int,
   private val statusBarTopPx: Int,
   private val imeBottomPx: Int,
