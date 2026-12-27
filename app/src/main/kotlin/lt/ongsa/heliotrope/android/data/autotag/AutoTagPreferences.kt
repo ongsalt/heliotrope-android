@@ -33,7 +33,6 @@ class AutoTagPreferences(context: Context) {
       activeModelId = activeModel,
       mode = mode,
       useGpu = prefs.getBoolean(KEY_USE_GPU, true),
-      gpuFp16 = prefs.getBoolean(KEY_GPU_FP16, false),
       suggestThreshold = suggestThresh,
       autoAcceptThreshold = autoAcceptThresh,
       includeArtist = prefs.getBoolean(KEY_INCLUDE_ARTIST, true),
@@ -54,7 +53,6 @@ class AutoTagPreferences(context: Context) {
       .putString(KEY_ACTIVE_MODEL, next.activeModelId)
       .putString(KEY_MODE, next.mode.key)
       .putBoolean(KEY_USE_GPU, next.useGpu)
-      .putBoolean(KEY_GPU_FP16, next.gpuFp16)
       .putFloat(KEY_SUGGEST_THRESHOLD, next.suggestThreshold)
       .putFloat(KEY_AUTO_ACCEPT_THRESHOLD, next.autoAcceptThreshold)
       .putBoolean(KEY_INCLUDE_ARTIST, next.includeArtist)
@@ -73,8 +71,6 @@ class AutoTagPreferences(context: Context) {
   fun setMode(mode: AutoTagMode) = update { it.copy(mode = mode) }
 
   fun setUseGpu(enabled: Boolean) = update { it.copy(useGpu = enabled) }
-
-  fun setGpuFp16(enabled: Boolean) = update { it.copy(gpuFp16 = enabled) }
 
   fun setSuggestThreshold(value: Float) = update {
     val clamped = value.coerceIn(0.20f, 0.95f)
@@ -122,7 +118,6 @@ class AutoTagPreferences(context: Context) {
     const val KEY_ACTIVE_MODEL = "active_model_id"
     const val KEY_MODE = "mode"
     const val KEY_USE_GPU = "use_gpu"
-    const val KEY_GPU_FP16 = "gpu_fp16"
     const val KEY_SUGGEST_THRESHOLD = "suggest_threshold"
     const val KEY_AUTO_ACCEPT_THRESHOLD = "auto_accept_threshold"
     const val KEY_INCLUDE_ARTIST = "include_artist"

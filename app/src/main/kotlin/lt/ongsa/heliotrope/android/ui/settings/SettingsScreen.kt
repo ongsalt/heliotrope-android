@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -29,7 +28,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -52,6 +50,8 @@ import lt.ongsa.heliotrope.android.data.prefs.SharePostSaveAction
 import lt.ongsa.heliotrope.android.data.remote.SourceExtractorRegistry
 import lt.ongsa.heliotrope.android.data.repository.VaultRepository
 import lt.ongsa.heliotrope.android.domain.model.VaultStats
+import lt.ongsa.heliotrope.android.ui.components.SettingsSection
+import lt.ongsa.heliotrope.android.ui.components.SettingsSectionDivider
 import lt.ongsa.heliotrope.android.ui.components.formatByteSize
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -130,10 +130,7 @@ fun SettingsScreen(
           onClick = onOpenTags,
         )
 
-        HorizontalDivider(
-          modifier = Modifier.padding(start = 52.dp),
-          color = MaterialTheme.colorScheme.outline.copy(alpha = 0.22f),
-        )
+        SettingsSectionDivider(startIndent = 52.dp)
 
         val portabilitySubtitle = stats?.let {
           val noun = if (it.postCount == 1) "post" else "posts"
@@ -220,30 +217,6 @@ fun SettingsScreen(
       }
 
       Spacer(Modifier.height(4.dp))
-    }
-  }
-}
-
-@Composable
-private fun SettingsSection(
-  title: String,
-  content: @Composable () -> Unit,
-) {
-  Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-    Text(
-      text = title,
-      style = MaterialTheme.typography.labelMedium,
-      color = MaterialTheme.colorScheme.primary,
-      modifier = Modifier.padding(horizontal = 4.dp),
-    )
-    Surface(
-      shape = RoundedCornerShape(12.dp),
-      color = MaterialTheme.colorScheme.surfaceVariant,
-      modifier = Modifier.fillMaxWidth(),
-    ) {
-      Column(modifier = Modifier.fillMaxWidth()) {
-        content()
-      }
     }
   }
 }

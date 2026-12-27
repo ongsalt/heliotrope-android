@@ -119,15 +119,6 @@ class AutoTagManager(
     }
   }
 
-  fun setGpuFp16(enabled: Boolean) {
-    if (preferences.settings.value.gpuFp16 == enabled) return
-    preferences.setGpuFp16(enabled)
-    synchronized(lock) {
-      liveLiteRtTaggers.values.forEach { it.close() }
-      liveLiteRtTaggers.clear()
-    }
-  }
-
   fun deleteInstalledPack(modelId: String): Boolean {
     synchronized(lock) {
       liveLiteRtTaggers.remove(modelId)?.close()
@@ -231,7 +222,6 @@ class AutoTagManager(
           pack = pack,
           compilerCacheRoot = cacheRoot,
           allowGpu = settings.useGpu,
-          useGpuFp16 = settings.gpuFp16,
         )
       }
     }

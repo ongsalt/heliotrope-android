@@ -74,6 +74,8 @@ import lt.ongsa.heliotrope.android.data.autotag.AutoTagMode
 import lt.ongsa.heliotrope.android.data.autotag.ModelPackImportProgress
 import lt.ongsa.heliotrope.android.data.autotag.PredictionCacheStats
 import lt.ongsa.heliotrope.android.ui.components.ConfidenceSlider
+import lt.ongsa.heliotrope.android.ui.components.SettingsSection
+import lt.ongsa.heliotrope.android.ui.components.SettingsSectionDivider
 import lt.ongsa.heliotrope.android.ui.components.formatByteSize
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -206,7 +208,7 @@ fun AutoTagSettingsScreen(
       verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
       // Model selection catalog
-      AutoTagSection(title = "Active Classifier") {
+      SettingsSection(title = "Active Classifier") {
         ModelRadioRow(
           title = "Off",
           subtitle = "Disable automatic tag suggestions",
@@ -350,26 +352,17 @@ fun AutoTagSettingsScreen(
             )
           }
         }
-        SectionDivider()
+        SettingsSectionDivider()
         ToggleRow(
           title = "Use GPU acceleration",
           subtitle = "Run classifier on GPU (OpenCL); disable to force CPU",
           checked = settings.useGpu,
           onCheckedChange = autoTagManager::setUseGpu,
         )
-        if (settings.useGpu) {
-          SectionDivider()
-          ToggleRow(
-            title = "Use FP16 GPU precision",
-            subtitle = "Faster GPU inference, but may reduce accuracy on some models (default: FP32)",
-            checked = settings.gpuFp16,
-            onCheckedChange = autoTagManager::setGpuFp16,
-          )
-        }
       }
 
       // Behavior & thresholds
-      AutoTagSection(title = "Behavior & Thresholds") {
+      SettingsSection(title = "Behavior & Thresholds") {
         Column(
           modifier = Modifier
             .fillMaxWidth()
@@ -447,35 +440,35 @@ fun AutoTagSettingsScreen(
       }
 
       // Categories & Matching
-      AutoTagSection(title = "Categories") {
+      SettingsSection(title = "Categories") {
         ToggleRow(
           title = "Artist tags",
           subtitle = "Include artist: predictions",
           checked = settings.includeArtist,
           onCheckedChange = prefs::setIncludeArtist,
         )
-        SectionDivider()
+        SettingsSectionDivider()
         ToggleRow(
           title = "Character tags",
           subtitle = "Include character: predictions",
           checked = settings.includeCharacter,
           onCheckedChange = prefs::setIncludeCharacter,
         )
-        SectionDivider()
+        SettingsSectionDivider()
         ToggleRow(
           title = "Copyright tags",
           subtitle = "Include copyright: / series predictions",
           checked = settings.includeCopyright,
           onCheckedChange = prefs::setIncludeCopyright,
         )
-        SectionDivider()
+        SettingsSectionDivider()
         ToggleRow(
           title = "General tags",
           subtitle = "Include descriptive visual tags",
           checked = settings.includeGeneral,
           onCheckedChange = prefs::setIncludeGeneral,
         )
-        SectionDivider()
+        SettingsSectionDivider()
         ToggleRow(
           title = "Rating & meta tags",
           subtitle = "Include rating / highres predictions under meta:",
@@ -484,15 +477,14 @@ fun AutoTagSettingsScreen(
         )
       }
       
-      AutoTagSection(title = "Matching") {
-        SectionDivider()
+      SettingsSection(title = "Matching") {
         ToggleRow(
           title = "Match vault aliases",
           subtitle = "Resolve predictions to your existing vault tags & aliases",
           checked = settings.matchVaultAliases,
           onCheckedChange = prefs::setMatchVaultAliases,
         )
-        SectionDivider()
+        SettingsSectionDivider()
         ToggleRow(
           title = "Auto-suggest in batch Add Tag",
           subtitle = "Show cached & sampled shared suggestions when adding tags to multiple posts",
@@ -502,7 +494,7 @@ fun AutoTagSettingsScreen(
       }
 
       // Blocked ML tags
-      AutoTagSection(title = "Blocked ML Tags") {
+      SettingsSection(title = "Blocked ML Tags") {
         Column(
           modifier = Modifier
             .fillMaxWidth()
@@ -573,7 +565,7 @@ fun AutoTagSettingsScreen(
       }
 
       // Diagnostics & Cache
-      AutoTagSection(title = "Diagnostics & Cache") {
+      SettingsSection(title = "Diagnostics & Cache") {
         Column(
           modifier = Modifier
             .fillMaxWidth()
@@ -613,38 +605,6 @@ fun AutoTagSettingsScreen(
       Spacer(Modifier.height(4.dp))
     }
   }
-}
-
-@Composable
-private fun AutoTagSection(
-  title: String,
-  content: @Composable () -> Unit,
-) {
-  Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-    Text(
-      text = title,
-      style = MaterialTheme.typography.labelMedium,
-      color = MaterialTheme.colorScheme.primary,
-      modifier = Modifier.padding(horizontal = 4.dp),
-    )
-    Surface(
-      shape = RoundedCornerShape(12.dp),
-      color = MaterialTheme.colorScheme.surfaceVariant,
-      modifier = Modifier.fillMaxWidth(),
-    ) {
-      Column(modifier = Modifier.fillMaxWidth()) {
-        content()
-      }
-    }
-  }
-}
-
-@Composable
-private fun SectionDivider() {
-  HorizontalDivider(
-    modifier = Modifier.padding(start = 14.dp),
-    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.22f),
-  )
 }
 
 @Composable

@@ -95,7 +95,7 @@ fun BatchAddTagsDialog(
 ) {
   val scope = rememberCoroutineScope()
   val autoTagSettings by autoTagManager.preferences.settings.collectAsState()
-  val activeTagger = remember(autoTagSettings.activeModelId, autoTagSettings.useGpu, autoTagSettings.gpuFp16) {
+  val activeTagger = remember(autoTagSettings.activeModelId, autoTagSettings.useGpu) {
     autoTagManager.activeTagger(autoTagSettings)
   }
 
@@ -500,7 +500,7 @@ fun BatchAutoTagDialog(
 ) {
   val scope = rememberCoroutineScope()
   val settings by autoTagManager.preferences.settings.collectAsState()
-  val activeTagger = remember(settings.activeModelId, settings.useGpu, settings.gpuFp16) { autoTagManager.activeTagger(settings) }
+  val activeTagger = remember(settings.activeModelId, settings.useGpu) { autoTagManager.activeTagger(settings) }
 
   var step by remember { mutableStateOf(BatchAutoTagStep.CONFIGURE) }
   var threshold by remember { mutableFloatStateOf(maxOf(settings.suggestThreshold, 0.70f)) }

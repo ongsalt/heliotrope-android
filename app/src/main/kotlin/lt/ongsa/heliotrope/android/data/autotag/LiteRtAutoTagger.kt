@@ -120,7 +120,6 @@ class LiteRtAutoTagger(
   val pack: InstalledModelPack,
   private val compilerCacheRoot: File,
   private val allowGpu: Boolean = true,
-  private val useGpuFp16: Boolean = false,
 ) : AutoTagger {
   private val appContext = context.applicationContext
   private val manifest = pack.manifest
@@ -213,8 +212,7 @@ class LiteRtAutoTagger(
     val cacheDir = File(compilerCacheRoot, "litert_cache").apply { mkdirs() }
     val modelPath = pack.modelFile.absolutePath
     val digestTag = manifest.files.model.sha256.take(12).ifBlank { pack.modelFile.length().toString() }
-    val precisionTag = if (useGpuFp16) "fp16" else "fp32"
-    val cacheKey = "${manifest.modelId}_gpu_${precisionTag}_$digestTag"
+    val cacheKey = "${manifest.modelId}_gpu_fp32_$digestTag"
     val hasGpuCache = cacheDir.listFiles()?.any { it.name.contains(cacheKey) && it.length() > 0L } == true
     _runtimeStatus.value = if (allowGpu && !hasGpuCache) {
       "Compiling model (first run)…"
@@ -241,11 +239,7 @@ class LiteRtAutoTagger(
     // weights compact (FP16/INT8) on disk.
     val gpuOpts = CompiledModel.GpuOptions(
       allowSrcQuantizedFcConvOps = true,
-      precision = if (useGpuFp16) {
-        CompiledModel.GpuOptions.Precision.FP16
-      } else {
-        CompiledModel.GpuOptions.Precision.FP32
-      },
+      precision = CompiledModel.GpuOptions.Precision.FP32,
       serializationDir = cacheDir.absolutePath,
       modelCacheKey = cacheKey,
       serializeProgramCache = true,

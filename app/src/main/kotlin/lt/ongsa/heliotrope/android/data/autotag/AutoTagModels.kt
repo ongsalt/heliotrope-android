@@ -31,7 +31,6 @@ data class AutoTagSettings(
   val activeModelId: String? = null,
   val mode: AutoTagMode = AutoTagMode.SUGGEST_ONLY,
   val useGpu: Boolean = true,
-  val gpuFp16: Boolean = false,
   val suggestThreshold: Float = 0.35f,
   val autoAcceptThreshold: Float = 0.85f,
   val includeArtist: Boolean = true,

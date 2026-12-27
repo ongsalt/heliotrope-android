@@ -217,7 +217,7 @@ fun PostMetadataEditForm(
     val scope = rememberCoroutineScope()
     val settings by autoTagManager.preferences.settings.collectAsState()
     val revision by repository.revision.collectAsState()
-    val activeTagger = remember(settings.activeModelId, settings.useGpu, settings.gpuFp16) {
+    val activeTagger = remember(settings.activeModelId, settings.useGpu) {
       autoTagManager.activeTagger(settings)
     }
 
