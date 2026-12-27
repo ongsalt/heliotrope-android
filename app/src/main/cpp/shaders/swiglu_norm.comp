@@ -1,0 +1,78 @@
+#version 450
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_scalar_block_layout : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+
+// Fused SwiGLU + LayerNorm:
+//   h = LayerNorm(silu(gate) * value) over hidden features.
+// gx: packed f16 [rows, 2 * hidden] -> y: packed f16 [rows, hidden].
+
+layout(local_size_x = 256) in;
+
+layout(constant_id = 0) const uint PER = 2u;    // hidden / 4 / 256 (2 for hidden=2048)
+layout(constant_id = 1) const uint NUM_SG = 4u; // 256 / subgroupSize (4 for wave-64)
+
+layout(buffer_reference, scalar, buffer_reference_align = 8) readonly buffer Uvec2Ro { uvec2 d[]; };
+layout(buffer_reference, scalar, buffer_reference_align = 8) writeonly buffer Uvec2Wo { uvec2 d[]; };
+
+layout(push_constant) uniform PC {
+  Uvec2Ro gx;
+  Uvec2Ro w;
+  Uvec2Ro b;
+  Uvec2Wo y;
+  uint hidden;
+  float eps;
+} pc;
+
+shared float sgPart[8]; // supports subgroup size >= 32 (4 subgroups on wave-64)
+
+vec4 unpack4f32(uvec2 p) {
+  return vec4(unpackFloat2x16(p.x), unpackFloat2x16(p.y));
+}
+
+uvec2 pack4x16(vec4 v) {
+  return uvec2(packFloat2x16(f16vec2(v.xy)), packFloat2x16(f16vec2(v.zw)));
+}
+
+float wgAdd(float v) {
+  float s = subgroupAdd(v);
+  if (subgroupElect()) sgPart[gl_SubgroupID] = s;
+  barrier();
+  float tot = 0.0;
+  for (uint i = 0u; i < NUM_SG; i++) tot += sgPart[i];
+  barrier();
+  return tot;
+}
+
+void main() {
+  uint t = gl_LocalInvocationIndex;
+  uint row = gl_WorkGroupID.x;
+  uint hv = pc.hidden >> 2u;
+  uint src = row * (pc.hidden >> 1u);
+
+  vec4 h[PER];
+  float s = 0.0;
+  for (uint i = 0u; i < PER; i++) {
+    uint c = t + i * 256u;
+    vec4 g = unpack4f32(pc.gx.d[src + c]);
+    vec4 v = unpack4f32(pc.gx.d[src + hv + c]);
+    h[i] = g / (vec4(1.0) + exp(-g)) * v;
+    s += h[i].x + h[i].y + h[i].z + h[i].w;
+  }
+  float mean = wgAdd(s) / float(pc.hidden);
+
+  float q = 0.0;
+  for (uint i = 0u; i < PER; i++) {
+    h[i] -= vec4(mean);
+    q += dot(h[i], h[i]);
+  }
+  float rstd = inversesqrt(wgAdd(q) / float(pc.hidden) + pc.eps);
+
+  for (uint i = 0u; i < PER; i++) {
+    uint c = t + i * 256u;
+    vec4 o = h[i] * rstd * unpack4f32(pc.w.d[c]) + unpack4f32(pc.b.d[c]);
+    pc.y.d[row * hv + c] = pack4x16(o);
+  }
+}

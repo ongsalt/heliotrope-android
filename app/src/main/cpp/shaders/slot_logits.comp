@@ -1,0 +1,67 @@
+#version 450
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_scalar_block_layout : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+
+// Slot attention logits:
+//   attn[h][q][n] = softmax_q(l) * sigmoid(l + bias[q])
+//   l = q_h . k_h over head_dim (D / Hp = 64).
+// kv: packed f16 [N, 2*D]; queries: f32 [Q, D]; qbias: f32 [Q].
+
+layout(local_size_x = 64) in;
+
+layout(constant_id = 0) const uint Q_MAX = 18u; // >= Q (6 for coarse, 18 for leaf)
+layout(constant_id = 1) const uint HD_V = 16u;  // (D / Hp) / 4 (16 for 768/12)
+
+layout(buffer_reference, scalar, buffer_reference_align = 8) readonly buffer Uvec2Ro { uvec2 d[]; };
+layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer Vec4Ro { vec4 d[]; };
+layout(buffer_reference, scalar, buffer_reference_align = 4) readonly buffer FloatRo { float d[]; };
+layout(buffer_reference, scalar, buffer_reference_align = 4) writeonly buffer FloatWo { float d[]; };
+
+layout(push_constant) uniform PC {
+  Uvec2Ro kv;
+  Vec4Ro queries;
+  FloatRo qbias;
+  FloatWo attn;
+  uint N;
+  uint D;
+  uint Hp;
+  uint Q;
+} pc;
+
+vec4 unpack4f32(uvec2 p) {
+  return vec4(unpackFloat2x16(p.x), unpackFloat2x16(p.y));
+}
+
+void main() {
+  uint n = gl_GlobalInvocationID.x;
+  uint h = gl_GlobalInvocationID.y;
+  if (n >= pc.N) return;
+
+  uint dv = pc.D >> 2u;
+  uint kvRowV = (pc.D * 2u) >> 2u;
+  vec4 k[HD_V];
+  for (uint i = 0u; i < HD_V; i++) {
+    k[i] = unpack4f32(pc.kv.d[n * kvRowV + h * HD_V + i]);
+  }
+
+  float lg[Q_MAX];
+  float mx = -1e30;
+  for (uint q = 0u; q < pc.Q; q++) {
+    float s = 0.0;
+    for (uint i = 0u; i < HD_V; i++) {
+      s += dot(k[i], pc.queries.d[q * dv + h * HD_V + i]);
+    }
+    lg[q] = s;
+    mx = max(mx, s);
+  }
+
+  float den = 0.0;
+  for (uint q = 0u; q < pc.Q; q++) {
+    den += exp(lg[q] - mx);
+  }
+  for (uint q = 0u; q < pc.Q; q++) {
+    float a = exp(lg[q] - mx) / den / (1.0 + exp(-(lg[q] + pc.qbias.d[q])));
+    pc.attn.d[(h * pc.Q + q) * pc.N + n] = a;
+  }
+}

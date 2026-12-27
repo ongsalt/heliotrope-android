@@ -1,0 +1,183 @@
+#version 450
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_scalar_block_layout : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+
+// Flash attention (head_dim=64, scale already folded into Q).
+// qkv: packed f16 [3, H, M, 64] -> out: packed f16 [M, H * 64].
+// Workgroup: 256 threads as 16 x 16. Requires subgroup size >= 16 (forced to 64 on Adreno).
+
+layout(local_size_x = 256) in;
+
+layout(buffer_reference, scalar, buffer_reference_align = 8) readonly buffer Uvec2Ro { uvec2 d[]; };
+layout(buffer_reference, scalar, buffer_reference_align = 8) writeonly buffer Uvec2Wo { uvec2 d[]; };
+
+layout(push_constant) uniform PC {
+  Uvec2Ro qkv;
+  Uvec2Wo outA;
+  uint M;
+  uint H;
+} pc;
+
+shared uvec2 Qs[64 * 17];   // 8704 B
+shared uvec2 KPs[64 * 17];  // 8704 B (K tile, then P tile)
+shared uvec2 Vs[64 * 16];   // 8192 B (total 25600 B < 32 KB)
+
+vec4 unpack4f32(uvec2 p) {
+  return vec4(unpackFloat2x16(p.x), unpackFloat2x16(p.y));
+}
+
+uvec2 pack4x16(vec4 v) {
+  return uvec2(packFloat2x16(f16vec2(v.xy)), packFloat2x16(f16vec2(v.zw)));
+}
+
+float rowReduceMax(float v) {
+  v = max(v, subgroupShuffleXor(v, 1u));
+  v = max(v, subgroupShuffleXor(v, 2u));
+  v = max(v, subgroupShuffleXor(v, 4u));
+  v = max(v, subgroupShuffleXor(v, 8u));
+  return v;
+}
+
+float rowReduceAdd(float v) {
+  v += subgroupShuffleXor(v, 1u);
+  v += subgroupShuffleXor(v, 2u);
+  v += subgroupShuffleXor(v, 4u);
+  v += subgroupShuffleXor(v, 8u);
+  return v;
+}
+
+void main() {
+  uint t = gl_LocalInvocationIndex;
+  uint h = gl_WorkGroupID.y;
+  uint q0 = gl_WorkGroupID.x * 64u;
+  uint tx = t & 15u;
+  uint ty = t >> 4u;
+  uint M = pc.M;
+  uint H = pc.H;
+  uint qbase = h * M;
+  uint kbase = (H + h) * M;
+  uint vbase = (2u * H + h) * M;
+
+  for (uint s = 0u; s < 4u; s++) {
+    uint i = t + s * 256u;
+    uint r = i >> 4u;
+    uint c = i & 15u;
+    uvec2 v = uvec2(0u);
+    if (q0 + r < M) {
+      v = pc.qkv.d[(qbase + q0 + r) * 16u + c];
+    }
+    Qs[r * 17u + c] = v;
+  }
+
+  float m0 = -1e30, m1 = -1e30, m2 = -1e30, m3 = -1e30;
+  float l0 = 0.0, l1 = 0.0, l2 = 0.0, l3 = 0.0;
+  vec4 o0 = vec4(0.0), o1 = vec4(0.0), o2 = vec4(0.0), o3 = vec4(0.0);
+
+  for (uint k0 = 0u; k0 < M; k0 += 64u) {
+    barrier();
+    for (uint s = 0u; s < 4u; s++) {
+      uint i = t + s * 256u;
+      uint r = i >> 4u;
+      uint c = i & 15u;
+      uvec2 kv = uvec2(0u);
+      uvec2 vv = uvec2(0u);
+      if (k0 + r < M) {
+        kv = pc.qkv.d[(kbase + k0 + r) * 16u + c];
+        vv = pc.qkv.d[(vbase + k0 + r) * 16u + c];
+      }
+      KPs[r * 17u + c] = kv;
+      Vs[r * 16u + c] = vv;
+    }
+    barrier();
+
+    float sc[4][4];
+    for (uint i = 0u; i < 4u; i++) {
+      for (uint j = 0u; j < 4u; j++) sc[i][j] = 0.0;
+    }
+    for (uint c = 0u; c < 16u; c++) {
+      vec4 qa = unpack4f32(Qs[(ty * 4u) * 17u + c]);
+      vec4 qb = unpack4f32(Qs[(ty * 4u + 1u) * 17u + c]);
+      vec4 qc = unpack4f32(Qs[(ty * 4u + 2u) * 17u + c]);
+      vec4 qd = unpack4f32(Qs[(ty * 4u + 3u) * 17u + c]);
+      for (uint j = 0u; j < 4u; j++) {
+        vec4 kj = unpack4f32(KPs[(tx * 4u + j) * 17u + c]);
+        sc[0][j] += dot(qa, kj);
+        sc[1][j] += dot(qb, kj);
+        sc[2][j] += dot(qc, kj);
+        sc[3][j] += dot(qd, kj);
+      }
+    }
+
+    vec4 p0, p1, p2, p3;
+    {
+      for (uint j = 0u; j < 4u; j++) { if (k0 + tx * 4u + j >= M) sc[0][j] = -1e30; }
+      float mx = rowReduceMax(max(max(sc[0][0], sc[0][1]), max(sc[0][2], sc[0][3])));
+      float mn = max(m0, mx);
+      float alpha = exp(m0 - mn);
+      p0 = exp(vec4(sc[0][0], sc[0][1], sc[0][2], sc[0][3]) - vec4(mn));
+      l0 = l0 * alpha + rowReduceAdd(p0.x + p0.y + p0.z + p0.w);
+      o0 *= alpha;
+      m0 = mn;
+    }
+    {
+      for (uint j = 0u; j < 4u; j++) { if (k0 + tx * 4u + j >= M) sc[1][j] = -1e30; }
+      float mx = rowReduceMax(max(max(sc[1][0], sc[1][1]), max(sc[1][2], sc[1][3])));
+      float mn = max(m1, mx);
+      float alpha = exp(m1 - mn);
+      p1 = exp(vec4(sc[1][0], sc[1][1], sc[1][2], sc[1][3]) - vec4(mn));
+      l1 = l1 * alpha + rowReduceAdd(p1.x + p1.y + p1.z + p1.w);
+      o1 *= alpha;
+      m1 = mn;
+    }
+    {
+      for (uint j = 0u; j < 4u; j++) { if (k0 + tx * 4u + j >= M) sc[2][j] = -1e30; }
+      float mx = rowReduceMax(max(max(sc[2][0], sc[2][1]), max(sc[2][2], sc[2][3])));
+      float mn = max(m2, mx);
+      float alpha = exp(m2 - mn);
+      p2 = exp(vec4(sc[2][0], sc[2][1], sc[2][2], sc[2][3]) - vec4(mn));
+      l2 = l2 * alpha + rowReduceAdd(p2.x + p2.y + p2.z + p2.w);
+      o2 *= alpha;
+      m2 = mn;
+    }
+    {
+      for (uint j = 0u; j < 4u; j++) { if (k0 + tx * 4u + j >= M) sc[3][j] = -1e30; }
+      float mx = rowReduceMax(max(max(sc[3][0], sc[3][1]), max(sc[3][2], sc[3][3])));
+      float mn = max(m3, mx);
+      float alpha = exp(m3 - mn);
+      p3 = exp(vec4(sc[3][0], sc[3][1], sc[3][2], sc[3][3]) - vec4(mn));
+      l3 = l3 * alpha + rowReduceAdd(p3.x + p3.y + p3.z + p3.w);
+      o3 *= alpha;
+      m3 = mn;
+    }
+
+    barrier();
+    KPs[(ty * 4u + 0u) * 17u + tx] = pack4x16(p0);
+    KPs[(ty * 4u + 1u) * 17u + tx] = pack4x16(p1);
+    KPs[(ty * 4u + 2u) * 17u + tx] = pack4x16(p2);
+    KPs[(ty * 4u + 3u) * 17u + tx] = pack4x16(p3);
+    barrier();
+
+    for (uint k4 = 0u; k4 < 16u; k4++) {
+      vec4 pa = unpack4f32(KPs[(ty * 4u) * 17u + k4]);
+      vec4 pb = unpack4f32(KPs[(ty * 4u + 1u) * 17u + k4]);
+      vec4 pc_ = unpack4f32(KPs[(ty * 4u + 2u) * 17u + k4]);
+      vec4 pd = unpack4f32(KPs[(ty * 4u + 3u) * 17u + k4]);
+      for (uint e = 0u; e < 4u; e++) {
+        vec4 v = unpack4f32(Vs[(k4 * 4u + e) * 16u + tx]);
+        o0 = fma(vec4(pa[e]), v, o0);
+        o1 = fma(vec4(pb[e]), v, o1);
+        o2 = fma(vec4(pc_[e]), v, o2);
+        o3 = fma(vec4(pd[e]), v, o3);
+      }
+    }
+  }
+
+  uint r0 = q0 + ty * 4u;
+  if (r0 + 0u < M) pc.outA.d[(r0 + 0u) * (H * 16u) + h * 16u + tx] = pack4x16(o0 / l0);
+  if (r0 + 1u < M) pc.outA.d[(r0 + 1u) * (H * 16u) + h * 16u + tx] = pack4x16(o1 / l1);
+  if (r0 + 2u < M) pc.outA.d[(r0 + 2u) * (H * 16u) + h * 16u + tx] = pack4x16(o2 / l2);
+  if (r0 + 3u < M) pc.outA.d[(r0 + 3u) * (H * 16u) + h * 16u + tx] = pack4x16(o3 / l3);
+}

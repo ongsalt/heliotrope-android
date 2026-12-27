@@ -44,12 +44,37 @@ data class ModelPackManifest(
   val files: ModelPackFiles,
 )
 
+enum class ModelPackRuntime {
+  LITERT,
+  VULKAN_HARUKA,
+}
+
+@Serializable
+private data class HarukaModelSection(
+  val name: String = "Haruka Tagger (Vulkan)",
+  val architecture: String = "",
+  val img_size: Int = 448,
+)
+
+@Serializable
+private data class HarukaQuantSection(
+  val format: String = "",
+)
+
+@Serializable
+private data class HarukaConfigHeader(
+  val model: HarukaModelSection = HarukaModelSection(),
+  val quantization: HarukaQuantSection = HarukaQuantSection(),
+  val tags: List<String> = emptyList(),
+)
+
 data class InstalledModelPack(
   val manifest: ModelPackManifest,
   val directory: File,
   val modelFile: File,
   val tagsFile: File,
   val totalBytes: Long,
+  val runtime: ModelPackRuntime = ModelPackRuntime.LITERT,
 ) {
   val modelId: String get() = manifest.modelId
 }
@@ -129,6 +154,33 @@ private fun parseCsvRow(
 fun parseModelPackManifest(file: File): ModelPackManifest =
   manifestJson.decodeFromString(ModelPackManifest.serializer(), file.readText(Charsets.UTF_8))
 
+private fun parseHarukaVulkanManifest(configFile: File, weightsFile: File): ModelPackManifest {
+  val cfg = manifestJson.decodeFromString(HarukaConfigHeader.serializer(), configFile.readText(Charsets.UTF_8))
+  require(cfg.model.architecture == "haruka-eva02-tree") {
+    "Unsupported Haruka architecture: ${cfg.model.architecture}"
+  }
+  require(cfg.quantization.format == "foidfinder-haruka-rowstep1") {
+    "Unsupported Haruka quantization format: ${cfg.quantization.format}"
+  }
+  return ModelPackManifest(
+    schemaVersion = 1,
+    modelId = VULKAN_HARUKA_MODEL_ID,
+    displayName = "Haruka Tagger (Vulkan)",
+    shortName = "Haruka VK",
+    sourceRepo = "alpindale/haruka-compressed",
+    inputSizePx = cfg.model.img_size,
+    inputLayout = "PATCH_F16",
+    colorOrder = "RGB",
+    inputRange = "0_255",
+    outputIncludesSigmoid = true,
+    tagCount = cfg.tags.size,
+    files = ModelPackFiles(
+      model = ModelPackFileEntry(name = weightsFile.name, bytes = weightsFile.length()),
+      tags = ModelPackFileEntry(name = configFile.name, bytes = configFile.length()),
+    ),
+  )
+}
+
 fun verifyModelPackFileSha256(file: File, expectedHex: String): Boolean {
   if (expectedHex.isBlank()) return true
   val digest = MessageDigest.getInstance("SHA-256")
@@ -170,7 +222,9 @@ class LiteRtModelPackStore(
     searchRoots.forEach { it.mkdirs() }
   }
 
-  fun scanInstalled(): List<InstalledModelPack> {
+  fun scanInstalled(
+    onError: (File, Throwable) -> Unit = { _, _ -> },
+  ): List<InstalledModelPack> {
     val byId = LinkedHashMap<String, InstalledModelPack>()
     for (root in searchRoots) {
       if (!root.exists() || !root.isDirectory) continue
@@ -178,27 +232,43 @@ class LiteRtModelPackStore(
       for (dir in children) {
         if (!dir.isDirectory || dir.name.startsWith(".")) continue
         val manifestFile = File(dir, MANIFEST_FILE_NAME)
-        if (!manifestFile.isFile) continue
-        val pack = runCatching {
-          val manifest = parseModelPackManifest(manifestFile)
-          val modelFile = File(dir, manifest.files.model.name)
-          val tagsFile = File(dir, manifest.files.tags.name)
-          if (!modelFile.isFile || !tagsFile.isFile) return@runCatching null
-          // Guard against truncated/in-progress pushes if manifest declared exact bytes.
-          if (manifest.files.model.bytes > 0L && modelFile.length() != manifest.files.model.bytes) {
-            return@runCatching null
-          }
-          if (manifest.files.tags.bytes > 0L && tagsFile.length() != manifest.files.tags.bytes) {
-            return@runCatching null
-          }
-          InstalledModelPack(
-            manifest = manifest,
-            directory = dir,
-            modelFile = modelFile,
-            tagsFile = tagsFile,
-            totalBytes = modelFile.length() + tagsFile.length() + manifestFile.length(),
-          )
-        }.getOrNull() ?: continue
+        val harukaConfigFile = File(dir, HARUKA_CONFIG_FILE_NAME)
+        val harukaWeightsFile = File(dir, HARUKA_WEIGHTS_FILE_NAME)
+        val pack = when {
+          manifestFile.isFile -> runCatching {
+            val manifest = parseModelPackManifest(manifestFile)
+            val modelFile = File(dir, manifest.files.model.name)
+            val tagsFile = File(dir, manifest.files.tags.name)
+            if (!modelFile.isFile || !tagsFile.isFile) return@runCatching null
+            // Guard against truncated/in-progress pushes if manifest declared exact bytes.
+            if (manifest.files.model.bytes > 0L && modelFile.length() != manifest.files.model.bytes) {
+              return@runCatching null
+            }
+            if (manifest.files.tags.bytes > 0L && tagsFile.length() != manifest.files.tags.bytes) {
+              return@runCatching null
+            }
+            InstalledModelPack(
+              manifest = manifest,
+              directory = dir,
+              modelFile = modelFile,
+              tagsFile = tagsFile,
+              totalBytes = modelFile.length() + tagsFile.length() + manifestFile.length(),
+              runtime = ModelPackRuntime.LITERT,
+            )
+          }.onFailure { onError(dir, it) }.getOrNull()
+          harukaConfigFile.isFile && harukaWeightsFile.isFile -> runCatching {
+            val manifest = parseHarukaVulkanManifest(harukaConfigFile, harukaWeightsFile)
+            InstalledModelPack(
+              manifest = manifest,
+              directory = dir,
+              modelFile = harukaWeightsFile,
+              tagsFile = harukaConfigFile,
+              totalBytes = harukaConfigFile.length() + harukaWeightsFile.length(),
+              runtime = ModelPackRuntime.VULKAN_HARUKA,
+            )
+          }.onFailure { onError(dir, it) }.getOrNull()
+          else -> null
+        } ?: continue
         byId.putIfAbsent(pack.modelId, pack)
       }
     }
@@ -250,7 +320,9 @@ class LiteRtModelPackStore(
           }
           val isPackCandidate = baseName.equals(MANIFEST_FILE_NAME, ignoreCase = true) ||
             baseName.endsWith(".tflite", ignoreCase = true) ||
-            baseName.endsWith(".csv", ignoreCase = true)
+            baseName.endsWith(".csv", ignoreCase = true) ||
+            baseName.equals(HARUKA_CONFIG_FILE_NAME, ignoreCase = true) ||
+            baseName.endsWith(".safetensors", ignoreCase = true)
           if (!isPackCandidate) {
             zip.closeEntry()
             continue
@@ -343,17 +415,26 @@ class LiteRtModelPackStore(
         sizesByName[fileName] = fileBytes
       }
 
-      copyFile(MANIFEST_FILE_NAME, expectedTotalBytes)
-      val manifest = parseModelPackManifest(File(stagingDir, MANIFEST_FILE_NAME))
-      val resolvedTotal = if (expectedTotalBytes > 0L) {
-        expectedTotalBytes
-      } else {
-        (manifest.files.model.bytes + manifest.files.tags.bytes + (sizesByName[MANIFEST_FILE_NAME] ?: 0L))
-          .takeIf { it > 0L } ?: -1L
-      }
+      if (openStream(MANIFEST_FILE_NAME) != null) {
+        copyFile(MANIFEST_FILE_NAME, expectedTotalBytes)
+        val manifest = parseModelPackManifest(File(stagingDir, MANIFEST_FILE_NAME))
+        val resolvedTotal = if (expectedTotalBytes > 0L) {
+          expectedTotalBytes
+        } else {
+          (manifest.files.model.bytes + manifest.files.tags.bytes + (sizesByName[MANIFEST_FILE_NAME] ?: 0L))
+            .takeIf { it > 0L } ?: -1L
+        }
 
-      copyFile(manifest.files.tags.name, resolvedTotal)
-      copyFile(manifest.files.model.name, resolvedTotal)
+        copyFile(manifest.files.tags.name, resolvedTotal)
+        copyFile(manifest.files.model.name, resolvedTotal)
+      } else if (openStream(HARUKA_CONFIG_FILE_NAME) != null) {
+        copyFile(HARUKA_CONFIG_FILE_NAME, expectedTotalBytes)
+        copyFile(HARUKA_WEIGHTS_FILE_NAME, expectedTotalBytes)
+      } else {
+        throw IllegalArgumentException(
+          "Missing required $MANIFEST_FILE_NAME (LiteRT) or $HARUKA_CONFIG_FILE_NAME (Haruka Vulkan)",
+        )
+      }
 
       return finalizeStagedPack(
         installRoot = installRoot,
@@ -376,7 +457,40 @@ class LiteRtModelPackStore(
     onProgress: (ModelPackImportProgress) -> Unit,
   ): InstalledModelPack {
     val manifestFile = File(stagingDir, MANIFEST_FILE_NAME)
-    require(manifestFile.isFile) { "Model pack is missing $MANIFEST_FILE_NAME" }
+    val harukaConfigFile = File(stagingDir, HARUKA_CONFIG_FILE_NAME)
+    val harukaWeightsFile = File(stagingDir, HARUKA_WEIGHTS_FILE_NAME)
+
+    if (!manifestFile.isFile && harukaConfigFile.isFile && harukaWeightsFile.isFile) {
+      val manifest = parseHarukaVulkanManifest(harukaConfigFile, harukaWeightsFile)
+      val totalBytes = harukaConfigFile.length() + harukaWeightsFile.length()
+      onProgress(
+        ModelPackImportProgress(
+          stage = "Installing ${manifest.shortName}",
+          copiedBytes = totalBytes,
+          totalBytes = totalBytes,
+        ),
+      )
+      val finalDir = File(installRoot, manifest.modelId)
+      if (finalDir.exists()) finalDir.deleteRecursively()
+      if (!stagingDir.renameTo(finalDir)) {
+        stagingDir.copyRecursively(finalDir, overwrite = true)
+        stagingDir.deleteRecursively()
+      }
+      val installedWeights = File(finalDir, HARUKA_WEIGHTS_FILE_NAME)
+      val installedConfig = File(finalDir, HARUKA_CONFIG_FILE_NAME)
+      return InstalledModelPack(
+        manifest = manifest,
+        directory = finalDir,
+        modelFile = installedWeights,
+        tagsFile = installedConfig,
+        totalBytes = installedWeights.length() + installedConfig.length(),
+        runtime = ModelPackRuntime.VULKAN_HARUKA,
+      )
+    }
+
+    require(manifestFile.isFile) {
+      "Model pack is missing $MANIFEST_FILE_NAME or ($HARUKA_CONFIG_FILE_NAME + $HARUKA_WEIGHTS_FILE_NAME)"
+    }
     val manifest = parseModelPackManifest(manifestFile)
     require(manifest.modelId.isNotBlank()) { "manifest.json has an empty modelId" }
 
@@ -445,6 +559,8 @@ class LiteRtModelPackStore(
 
   companion object {
     const val MANIFEST_FILE_NAME = "manifest.json"
+    const val HARUKA_CONFIG_FILE_NAME = "config.json"
+    const val HARUKA_WEIGHTS_FILE_NAME = "model.safetensors"
     private const val COPY_BUFFER_BYTES = 128 * 1024
     private const val PROGRESS_STEP_BYTES = 2 * 1024 * 1024L
   }

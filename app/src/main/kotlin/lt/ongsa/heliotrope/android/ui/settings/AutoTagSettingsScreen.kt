@@ -295,7 +295,7 @@ fun AutoTagSettingsScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
           ) {
             Text(
-              text = "Pack needs manifest.json, model.tflite & tags.csv",
+              text = "LiteRT (manifest.json, model.tflite, tags.csv) or Haruka Vulkan (config.json, model.safetensors)",
               style = MaterialTheme.typography.labelSmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
               modifier = Modifier.weight(1f),

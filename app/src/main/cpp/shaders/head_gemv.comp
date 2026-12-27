@@ -1,0 +1,70 @@
+#version 450
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_scalar_block_layout : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+
+// Fused classifier head GEMV + sigmoid:
+//   probs[row0 + r] = sigmoid(W[r] . x + b[row0 + r])
+// Uses 128-bit uvec4 (8x f16) loads and subgroupAdd across K (1 subgroup per row).
+// Works with any subgroup size (64 on Adreno 618/830 -> 4 rows per 256-thread WG).
+
+layout(local_size_x = 256) in;
+
+layout(constant_id = 0) const uint MAX_KV4 = 288u; // K / 4 (288 for 1152)
+layout(constant_id = 1) const uint NUM_SG = 4u;     // local_size_x / subgroupSize (4 for 256 / 64)
+
+layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer Uvec4Ro { uvec4 d[]; };
+layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer Vec4Ro { vec4 d[]; };
+layout(buffer_reference, scalar, buffer_reference_align = 4) readonly buffer UintRo { uint d[]; };
+layout(buffer_reference, scalar, buffer_reference_align = 4) writeonly buffer FloatWo { float d[]; };
+
+layout(push_constant) uniform PC {
+  Uvec4Ro W;
+  Vec4Ro x;
+  UintRo b;
+  FloatWo probs;
+  uint rows;
+  uint K;
+  uint row0;
+} pc;
+
+shared vec4 xs[MAX_KV4]; // 288 * 16 B = 4608 B
+
+float readF16(UintRo buf, uint idx) {
+  vec2 pair = unpackHalf2x16(buf.d[idx >> 1u]);
+  return (idx & 1u) == 0u ? pair.x : pair.y;
+}
+
+vec4 unpack4f32(uvec2 p) {
+  return vec4(unpackFloat2x16(p.x), unpackFloat2x16(p.y));
+}
+
+void main() {
+  uint t = gl_LocalInvocationIndex;
+  uint kv4 = pc.K >> 2u;
+  uint kv8 = pc.K >> 3u;
+
+  for (uint i = t; i < kv4; i += 256u) {
+    xs[i] = pc.x.d[i];
+  }
+  barrier();
+
+  uint r = (gl_WorkGroupID.x + gl_WorkGroupID.y * 65535u) * NUM_SG + gl_SubgroupID;
+  float s = 0.0;
+  if (r < pc.rows) {
+    uint rowBase = r * kv8;
+    for (uint c = gl_SubgroupInvocationID; c < kv8; c += gl_SubgroupSize) {
+      uvec4 w = pc.W.d[rowBase + c];
+      uint xIdx = c << 1u;
+      s += dot(unpack4f32(w.xy), xs[xIdx]);
+      s += dot(unpack4f32(w.zw), xs[xIdx + 1u]);
+    }
+  }
+  float sum = subgroupAdd(s);
+  if (subgroupElect() && r < pc.rows) {
+    uint g = pc.row0 + r;
+    pc.probs.d[g] = 1.0 / (1.0 + exp(-(sum + readF16(pc.b, g))));
+  }
+}

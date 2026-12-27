@@ -356,6 +356,29 @@ class AutoTagTest {
   }
 
   @Test
+  fun scansHarukaVulkanPack() {
+    val root = java.nio.file.Files.createTempDirectory("haruka-vk-scan-test").toFile()
+    try {
+      val dir = File(root, "haruka-compressed-vulkan").apply { mkdirs() }
+      val realCfg = File("/tmp/opencode/haruka-compressed/config.json")
+      if (realCfg.isFile) {
+        realCfg.copyTo(File(dir, "config.json"), overwrite = true)
+      } else {
+        File(dir, "config.json").writeText(
+          """{"model":{"architecture":"haruka-eva02-tree","img_size":448},"quantization":{"format":"foidfinder-haruka-rowstep1"},"tags":["1girl","solo"]}""",
+        )
+      }
+      File(dir, "model.safetensors").writeBytes(ByteArray(32))
+      val store = LiteRtModelPackStore(listOf(root))
+      val scanned = store.scanInstalled()
+      assertEquals(1, scanned.size)
+      assertEquals("haruka-compressed-vulkan", scanned.first().modelId)
+    } finally {
+      root.deleteRecursively()
+    }
+  }
+
+  @Test
   fun selectBalancedInitialSuggestionsMixesCategoriesWhenTruncated() {
     val manyArtists = (1..15).map { i ->
       lt.ongsa.heliotrope.android.data.autotag.ResolvedAutoTagSuggestion(

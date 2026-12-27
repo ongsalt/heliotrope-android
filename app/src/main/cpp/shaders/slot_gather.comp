@@ -1,0 +1,54 @@
+#version 450
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_scalar_block_layout : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+
+// Slot attention gather:
+//   z[q][h*hd + d] = sum_n attn[h][q][n] * v[n][h*hd + d]
+//   mass[h][q]     = sum_n attn[h][q][n]
+// One thread per (d, q, h), workgroup size = hd (64).
+
+layout(local_size_x = 64) in;
+
+layout(buffer_reference, scalar, buffer_reference_align = 4) readonly buffer UintRo { uint d[]; };
+layout(buffer_reference, scalar, buffer_reference_align = 4) readonly buffer FloatRo { float d[]; };
+layout(buffer_reference, scalar, buffer_reference_align = 4) writeonly buffer FloatWo { float d[]; };
+
+layout(push_constant) uniform PC {
+  UintRo kv;
+  FloatRo attn;
+  FloatWo z;
+  FloatWo mass;
+  uint N;
+  uint D;
+  uint Hp;
+  uint Q;
+} pc;
+
+float readF16(UintRo buf, uint idx) {
+  vec2 pair = unpackHalf2x16(buf.d[idx >> 1u]);
+  return (idx & 1u) == 0u ? pair.x : pair.y;
+}
+
+void main() {
+  uint d = gl_LocalInvocationIndex;
+  uint q = gl_WorkGroupID.x;
+  uint h = gl_WorkGroupID.y;
+  uint hd = pc.D / pc.Hp;
+  if (d >= hd) return;
+  uint a = (h * pc.Q + q) * pc.N;
+  uint col = pc.D + h * hd + d;
+  uint stride = 2u * pc.D;
+
+  float s = 0.0;
+  float tot = 0.0;
+  for (uint n = 0u; n < pc.N; n++) {
+    float w = pc.attn.d[a + n];
+    s = fma(w, readF16(pc.kv, n * stride + col), s);
+    tot += w;
+  }
+  pc.z.d[q * pc.D + h * hd + d] = s;
+  if (d == 0u) {
+    pc.mass.d[h * pc.Q + q] = tot;
+  }
+}

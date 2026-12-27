@@ -10,6 +10,7 @@ import lt.ongsa.heliotrope.android.domain.model.TagNamespace
 @Serializable
 enum class AcceleratorBackend(val label: String) {
   NPU("NPU"),
+  VULKAN("Vulkan"),
   GPU("GPU"),
   CPU("CPU"),
   PREVIEW("Preview"),
@@ -138,8 +139,18 @@ interface AutoTagger {
 }
 
 const val PREVIEW_TAGGER_MODEL_ID = "preview_heuristic_v1"
+const val VULKAN_HARUKA_MODEL_ID = "haruka-compressed-vulkan"
 
 val DEFAULT_AUTO_TAG_MODEL_CATALOG: List<AutoTagModelInfo> = listOf(
+  AutoTagModelInfo(
+    id = VULKAN_HARUKA_MODEL_ID,
+    displayName = "Haruka Tagger (Vulkan)",
+    shortName = "Haruka VK",
+    description = "Vulkan 1.3 · 98.8k Danbooru tags (haruka-compressed)",
+    sizeLabel = "Not installed · ~187 MB",
+    inputSizePx = 448,
+    isAvailableNow = false,
+  ),
   AutoTagModelInfo(
     id = "haruka-tagger-fp16",
     displayName = "Haruka Tagger (FP16)",

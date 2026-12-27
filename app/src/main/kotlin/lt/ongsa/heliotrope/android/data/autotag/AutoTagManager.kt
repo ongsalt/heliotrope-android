@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.util.Log
 import androidx.documentfile.provider.DocumentFile
 import java.io.File
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -37,11 +38,16 @@ class AutoTagManager(
     },
   )
 
+  private data class LiveTaggerEntry(
+    val pack: InstalledModelPack,
+    val tagger: AutoTagger,
+  )
+
   private val builtInById: Map<String, AutoTagger> = (
     builtInTaggers ?: if (isDebugBuild) listOf(PreviewAutoTagger()) else emptyList()
     ).associateBy { it.modelId }
   private val lock = Any()
-  private val liveLiteRtTaggers = HashMap<String, LiteRtAutoTagger>()
+  private val liveTaggers = HashMap<String, LiveTaggerEntry>()
 
   @Volatile
   private var cachedVaultLookupPair: Pair<Long, VaultTagLookupIndex>? = null
@@ -81,17 +87,21 @@ class AutoTagManager(
   }
 
   fun refreshInstalledPacks(): Int {
-    val scanned = packStore.scanInstalled()
+    val scanned = packStore.scanInstalled { dir, err ->
+      Log.w("AutoTagManager", "Failed to parse model pack in ${dir.absolutePath}", err)
+    }
+    Log.i("AutoTagManager", "Scanned ${scanned.size} model pack(s): ${scanned.map { it.modelId }}")
     val byId = scanned.associateBy { it.modelId }
     synchronized(lock) {
       // Close any live tagger whose pack disappeared or moved.
-      val staleIds = liveLiteRtTaggers.keys.filter { id ->
-        val prev = liveLiteRtTaggers[id]?.pack
+      val staleIds = liveTaggers.keys.filter { id ->
+        val prev = liveTaggers[id]?.pack
         val next = byId[id]
-        next == null || prev?.modelFile?.absolutePath != next.modelFile.absolutePath
+        next == null || prev?.modelFile?.absolutePath != next.modelFile.absolutePath ||
+          prev?.runtime != next.runtime
       }
       staleIds.forEach { id ->
-        liveLiteRtTaggers.remove(id)?.close()
+        liveTaggers.remove(id)?.tagger?.close()
       }
     }
     _installedPacks.value = byId
@@ -104,7 +114,7 @@ class AutoTagManager(
     preferences.setActiveModelId(modelId)
     if (previousId != null && previousId != modelId) {
       synchronized(lock) {
-        liveLiteRtTaggers.remove(previousId)?.close()
+        liveTaggers.remove(previousId)?.tagger?.close()
       }
     }
   }
@@ -114,14 +124,16 @@ class AutoTagManager(
     preferences.setUseGpu(enabled)
     // Close active LiteRT instances so the next run recompiles with the updated accelerator setting.
     synchronized(lock) {
-      liveLiteRtTaggers.values.forEach { it.close() }
-      liveLiteRtTaggers.clear()
+      val litertIds = liveTaggers.filterValues { it.pack.runtime == ModelPackRuntime.LITERT }.keys.toList()
+      litertIds.forEach { id ->
+        liveTaggers.remove(id)?.tagger?.close()
+      }
     }
   }
 
   fun deleteInstalledPack(modelId: String): Boolean {
     synchronized(lock) {
-      liveLiteRtTaggers.remove(modelId)?.close()
+      liveTaggers.remove(modelId)?.tagger?.close()
     }
     if (preferences.settings.value.activeModelId == modelId) {
       preferences.setActiveModelId(null)
@@ -185,7 +197,7 @@ class AutoTagManager(
 
   private fun onPackImported(installed: InstalledModelPack) {
     synchronized(lock) {
-      liveLiteRtTaggers.remove(installed.modelId)?.close()
+      liveTaggers.remove(installed.modelId)?.tagger?.close()
     }
     refreshInstalledPacks()
     if (preferences.settings.value.activeModelId == null) {
@@ -216,14 +228,21 @@ class AutoTagManager(
     builtInById[id]?.let { return it }
     val pack = _installedPacks.value[id] ?: return null
     return synchronized(lock) {
-      liveLiteRtTaggers.getOrPut(id) {
-        LiteRtAutoTagger(
-          context = appContext,
-          pack = pack,
-          compilerCacheRoot = cacheRoot,
-          allowGpu = settings.useGpu,
-        )
-      }
+      liveTaggers.getOrPut(id) {
+        val tagger: AutoTagger = when (pack.runtime) {
+          ModelPackRuntime.VULKAN_HARUKA -> VulkanHarukaAutoTagger(
+            pack = pack,
+            compilerCacheRoot = cacheRoot,
+          )
+          ModelPackRuntime.LITERT -> LiteRtAutoTagger(
+            context = appContext,
+            pack = pack,
+            compilerCacheRoot = cacheRoot,
+            allowGpu = settings.useGpu,
+          )
+        }
+        LiveTaggerEntry(pack = pack, tagger = tagger)
+      }.tagger
     }
   }
 
@@ -270,7 +289,11 @@ class AutoTagManager(
             shortName = m.shortName,
             description = buildString {
               if (m.sourceRepo.isNotBlank()) append("${m.sourceRepo} · ")
-              append("${m.tagCount} tags · Local LiteRT pack")
+              val kindLabel = when (pack.runtime) {
+                ModelPackRuntime.VULKAN_HARUKA -> "Vulkan 1.3 pack"
+                ModelPackRuntime.LITERT -> "Local LiteRT pack"
+              }
+              append("${m.tagCount} tags · $kindLabel")
             },
             sizeLabel = "Installed · ${formatByteSize(pack.totalBytes)}",
             inputSizePx = m.inputSizePx,

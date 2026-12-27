@@ -1,0 +1,197 @@
+#version 450
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_scalar_block_layout : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+
+// Register-tiled FP16/FP32-accum GEMM:
+//   C[M, N] = A[M, K] * WT[K, N] + bias, then epilogue.
+// Tile: BM=32, BN=64, BK=16, TM=4, TN=4, flushK=8.
+// Workgroup: 128 threads = (TX=16) x (TY=8).
+// All FP16 SSBO/BDA and shared-memory accesses use packed uvec2 (4x f16) so
+// storageBuffer16BitAccess is not required (Turnip Adreno 618 compatibility).
+
+layout(local_size_x = 128) in;
+
+layout(constant_id = 0) const uint EPILOGUE = 0u; // 0=bias, 1=residual, 2=qkv_rope, 3=patch
+
+layout(buffer_reference, scalar, buffer_reference_align = 8) readonly buffer Uvec2Ro { uvec2 d[]; };
+layout(buffer_reference, scalar, buffer_reference_align = 8) writeonly buffer Uvec2Wo { uvec2 d[]; };
+layout(buffer_reference, scalar, buffer_reference_align = 16) buffer Vec4Rw { vec4 d[]; };
+layout(buffer_reference, scalar, buffer_reference_align = 8) readonly buffer Vec2Ro { vec2 d[]; };
+
+layout(push_constant) uniform PC {
+  Uvec2Ro A;
+  Uvec2Ro WT;
+  Uvec2Ro bias;
+  uint64_t C; // Uvec2Wo for epilogue 0/2, Vec4Rw for epilogue 1/3
+  Vec2Ro rope;
+  uint M;
+  uint N;
+  uint K;
+  uint heads;
+  uint dim;
+} pc;
+
+const uint BM = 32u;
+const uint BN = 64u;
+const uint BK = 16u;
+const uint TM = 4u;
+const uint BKV = 4u;   // BK / 4
+const uint BNV = 16u;  // BN / 4
+const uint TX = 16u;   // BN / TN
+
+shared uvec2 As[BM * BKV]; // 128 * 8 B = 1024 B
+shared uvec2 Bs[BK * BNV]; // 256 * 8 B = 2048 B
+
+f16vec4 unpack4x16(uvec2 p) {
+  return f16vec4(unpackFloat2x16(p.x), unpackFloat2x16(p.y));
+}
+
+uvec2 pack4x16(vec4 v) {
+  return uvec2(packFloat2x16(f16vec2(v.xy)), packFloat2x16(f16vec2(v.zw)));
+}
+
+void main() {
+  uint t = gl_LocalInvocationIndex;
+  uint m0 = gl_WorkGroupID.y * BM;
+  uint n0 = gl_WorkGroupID.x * BN;
+  uint tx = t % TX;
+  uint ty = t / TX;
+  uint abase = ty * (TM * BKV);
+  uint bbase = tx;
+
+  vec4 acc0 = vec4(0.0);
+  vec4 acc1 = vec4(0.0);
+  vec4 acc2 = vec4(0.0);
+  vec4 acc3 = vec4(0.0);
+
+  uint kv = pc.K >> 2u;
+  uint nv = pc.N >> 2u;
+  uint k0 = 0u;
+
+  uvec2 ra0 = uvec2(0u);
+  {
+    uint r = t / BKV;
+    if (m0 + r < pc.M) {
+      ra0 = pc.A.d[(m0 + r) * kv + (k0 >> 2u) + (t % BKV)];
+    }
+  }
+  uint bIdx0 = t;
+  uint bIdx1 = t + 128u;
+  uvec2 rb0 = pc.WT.d[(k0 + bIdx0 / BNV) * nv + (n0 >> 2u) + (bIdx0 % BNV)];
+  uvec2 rb1 = pc.WT.d[(k0 + bIdx1 / BNV) * nv + (n0 >> 2u) + (bIdx1 % BNV)];
+
+  for (;;) {
+    As[t] = ra0;
+    Bs[bIdx0] = rb0;
+    Bs[bIdx1] = rb1;
+    barrier();
+
+    k0 += BK;
+    if (k0 < pc.K) {
+      uint r = t / BKV;
+      ra0 = uvec2(0u);
+      if (m0 + r < pc.M) {
+        ra0 = pc.A.d[(m0 + r) * kv + (k0 >> 2u) + (t % BKV)];
+      }
+      rb0 = pc.WT.d[(k0 + bIdx0 / BNV) * nv + (n0 >> 2u) + (bIdx0 % BNV)];
+      rb1 = pc.WT.d[(k0 + bIdx1 / BNV) * nv + (n0 >> 2u) + (bIdx1 % BNV)];
+    }
+
+    f16vec4 h0 = f16vec4(0.0);
+    f16vec4 h1 = f16vec4(0.0);
+    f16vec4 h2 = f16vec4(0.0);
+    f16vec4 h3 = f16vec4(0.0);
+
+    // K step 0..7
+    for (uint k4 = 0u; k4 < 2u; k4++) {
+      f16vec4 a0 = unpack4x16(As[abase + 0u * BKV + k4]);
+      f16vec4 a1 = unpack4x16(As[abase + 1u * BKV + k4]);
+      f16vec4 a2 = unpack4x16(As[abase + 2u * BKV + k4]);
+      f16vec4 a3 = unpack4x16(As[abase + 3u * BKV + k4]);
+      uint bk = bbase + (k4 * 4u) * BNV;
+      for (uint e = 0u; e < 4u; e++) {
+        f16vec4 b = unpack4x16(Bs[bk + e * BNV]);
+        h0 = fma(f16vec4(a0[e]), b, h0);
+        h1 = fma(f16vec4(a1[e]), b, h1);
+        h2 = fma(f16vec4(a2[e]), b, h2);
+        h3 = fma(f16vec4(a3[e]), b, h3);
+      }
+    }
+    acc0 += vec4(h0);
+    acc1 += vec4(h1);
+    acc2 += vec4(h2);
+    acc3 += vec4(h3);
+
+    h0 = f16vec4(0.0);
+    h1 = f16vec4(0.0);
+    h2 = f16vec4(0.0);
+    h3 = f16vec4(0.0);
+
+    // K step 8..15
+    for (uint k4 = 2u; k4 < 4u; k4++) {
+      f16vec4 a0 = unpack4x16(As[abase + 0u * BKV + k4]);
+      f16vec4 a1 = unpack4x16(As[abase + 1u * BKV + k4]);
+      f16vec4 a2 = unpack4x16(As[abase + 2u * BKV + k4]);
+      f16vec4 a3 = unpack4x16(As[abase + 3u * BKV + k4]);
+      uint bk = bbase + (k4 * 4u) * BNV;
+      for (uint e = 0u; e < 4u; e++) {
+        f16vec4 b = unpack4x16(Bs[bk + e * BNV]);
+        h0 = fma(f16vec4(a0[e]), b, h0);
+        h1 = fma(f16vec4(a1[e]), b, h1);
+        h2 = fma(f16vec4(a2[e]), b, h2);
+        h3 = fma(f16vec4(a3[e]), b, h3);
+      }
+    }
+    acc0 += vec4(h0);
+    acc1 += vec4(h1);
+    acc2 += vec4(h2);
+    acc3 += vec4(h3);
+
+    barrier();
+    if (k0 >= pc.K) break;
+  }
+
+  vec4 accs[4];
+  accs[0] = acc0;
+  accs[1] = acc1;
+  accs[2] = acc2;
+  accs[3] = acc3;
+
+  uint c = n0 + tx * 4u;
+  for (uint i = 0u; i < 4u; i++) {
+    uint r = m0 + ty * 4u + i;
+    if (r >= pc.M) continue;
+    uvec2 bp = (EPILOGUE == 3u) ? pc.bias.d[(r * pc.N + c) >> 2u] : pc.bias.d[c >> 2u];
+    vec4 v = accs[i] + vec4(unpack4x16(bp));
+    if (EPILOGUE == 0u) {
+      Uvec2Wo outBuf = Uvec2Wo(pc.C);
+      outBuf.d[(r * pc.N + c) >> 2u] = pack4x16(v);
+    } else if (EPILOGUE == 1u) {
+      Vec4Rw outBuf = Vec4Rw(pc.C);
+      outBuf.d[(r * pc.N + c) >> 2u] += v;
+    } else if (EPILOGUE == 2u) {
+      uint part = c / pc.dim;
+      uint within = c % pc.dim;
+      uint head = within / 64u;
+      uint d = within % 64u;
+      vec4 o = v;
+      if (part < 2u) {
+        vec2 r0 = pc.rope.d[r * 32u + (d >> 1u)];
+        vec2 r1 = pc.rope.d[r * 32u + (d >> 1u) + 1u];
+        o = vec4(
+          v.x * r0.x - v.y * r0.y,
+          v.y * r0.x + v.x * r0.y,
+          v.z * r1.x - v.w * r1.y,
+          v.w * r1.x + v.z * r1.y
+        );
+      }
+      Uvec2Wo outBuf = Uvec2Wo(pc.C);
+      outBuf.d[((part * pc.heads + head) * pc.M + r) * 16u + (d >> 2u)] = pack4x16(o);
+    } else {
+      Vec4Rw outBuf = Vec4Rw(pc.C);
+      outBuf.d[((r + 1u) * pc.N + c) >> 2u] = v;
+    }
+  }
+}

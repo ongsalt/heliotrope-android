@@ -1,0 +1,72 @@
+#version 450
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_scalar_block_layout : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+
+// LayerNorm over rows of [rows, D]:
+//   MODE 0: f32 in -> f16 (uvec2) out
+//   MODE 1: f32 in -> f32 (vec4) out
+// One 64-thread workgroup per row (single wave-64 subgroup on Adreno 618 & 830).
+
+layout(local_size_x = 64) in;
+
+layout(constant_id = 0) const uint MODE = 0u;
+layout(constant_id = 1) const uint PER = 3u; // D / 4 / 64 (3 for D=768)
+
+layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer Vec4Ro { vec4 d[]; };
+layout(buffer_reference, scalar, buffer_reference_align = 16) writeonly buffer Vec4Wo { vec4 d[]; };
+layout(buffer_reference, scalar, buffer_reference_align = 8) readonly buffer Uvec2Ro { uvec2 d[]; };
+layout(buffer_reference, scalar, buffer_reference_align = 8) writeonly buffer Uvec2Wo { uvec2 d[]; };
+
+layout(push_constant) uniform PC {
+  Vec4Ro x;
+  Uvec2Ro w;
+  Uvec2Ro b;
+  uint64_t y; // Uvec2Wo for MODE=0, Vec4Wo for MODE=1
+  uint dim;
+  float eps;
+} pc;
+
+vec4 unpack4f32(uvec2 p) {
+  return vec4(unpackFloat2x16(p.x), unpackFloat2x16(p.y));
+}
+
+uvec2 pack4x16(vec4 v) {
+  return uvec2(packFloat2x16(f16vec2(v.xy)), packFloat2x16(f16vec2(v.zw)));
+}
+
+void main() {
+  uint t = gl_LocalInvocationIndex;
+  uint row = gl_WorkGroupID.x + gl_WorkGroupID.y * 65535u;
+  uint base = row * (pc.dim >> 2u);
+
+  vec4 v[PER];
+  float s = 0.0;
+  for (uint i = 0u; i < PER; i++) {
+    v[i] = pc.x.d[base + t + i * 64u];
+    s += v[i].x + v[i].y + v[i].z + v[i].w;
+  }
+  float mean = subgroupAdd(s) / float(pc.dim);
+
+  float q = 0.0;
+  for (uint i = 0u; i < PER; i++) {
+    v[i] -= vec4(mean);
+    q += dot(v[i], v[i]);
+  }
+  float rstd = inversesqrt(subgroupAdd(q) / float(pc.dim) + pc.eps);
+
+  for (uint i = 0u; i < PER; i++) {
+    uint c = t + i * 64u;
+    vec4 o = v[i] * rstd * unpack4f32(pc.w.d[c]) + unpack4f32(pc.b.d[c]);
+    if (MODE == 0u) {
+      Uvec2Wo outBuf = Uvec2Wo(pc.y);
+      outBuf.d[base + c] = pack4x16(o);
+    } else {
+      Vec4Wo outBuf = Vec4Wo(pc.y);
+      outBuf.d[base + c] = o;
+    }
+  }
+}

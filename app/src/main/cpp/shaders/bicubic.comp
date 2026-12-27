@@ -1,0 +1,114 @@
+#version 450
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_scalar_block_layout : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+
+// Pillow-exact separable BICUBIC (a=-0.5) letterbox resizer + optional patch packing.
+// When TO_PATCHES == 1, each thread processes a horizontal pixel pair (2*id.x, id.y) so
+// writes align to 3 contiguous uint32 words (6x FP16) with zero overlap and zero storage16.
+
+layout(local_size_x = 256) in;
+
+layout(constant_id = 0) const uint AXIS = 0u;       // 0 = horizontal, 1 = vertical
+layout(constant_id = 1) const uint TO_PATCHES = 0u; // 0 = RGB8 uint32, 1 = packed FP16 patches
+layout(constant_id = 2) const uint FROM_RGBA = 1u;  // 1 = RGBA8 + over_white, 0 = packed RGB8
+
+layout(buffer_reference, scalar, buffer_reference_align = 4) readonly buffer UintRo { uint d[]; };
+layout(buffer_reference, scalar, buffer_reference_align = 4) readonly buffer IntRo { int d[]; };
+layout(buffer_reference, scalar, buffer_reference_align = 4) writeonly buffer UintWo { uint d[]; };
+
+layout(push_constant) uniform PC {
+  UintRo src;
+  IntRo kk;
+  IntRo bounds;
+  UintWo dst;
+  uint outW;
+  uint outH;
+  int top;
+  int left;
+  int regH;
+  int regW;
+  uint ksize;
+  uint srcW;
+  uint row0;
+  uint patchSize;
+  uint grid;
+  uint kpad;
+} pc;
+
+ivec3 fetchPixel(int x, int y) {
+  uint v = pc.src.d[uint(y) * pc.srcW + uint(x)];
+  if (FROM_RGBA == 1u) {
+    uint r = v & 0xffu;
+    uint g = (v >> 8u) & 0xffu;
+    uint b = (v >> 16u) & 0xffu;
+    uint a = (v >> 24u) & 0xffu;
+    if (a == 0u) return ivec3(255);
+    if (a == 255u) return ivec3(int(r), int(g), int(b));
+    uvec3 t = 128u * (uvec3(r, g, b) * a + uvec3(255u * (255u - a))) + uvec3(16384u);
+    return ivec3((((t >> uvec3(8u)) + t) >> uvec3(8u)) >> uvec3(7u));
+  }
+  return ivec3(int(v & 0xffu), int((v >> 8u) & 0xffu), int((v >> 16u) & 0xffu));
+}
+
+ivec3 sampleAt(uint px, uint py) {
+  int yy = int(py) - pc.top;
+  int xx = int(px) - pc.left;
+  if (yy < 0 || yy >= pc.regH || xx < 0 || xx >= pc.regW) {
+    return ivec3(255);
+  }
+  int o = (AXIS == 0u) ? xx : yy;
+  int first = pc.bounds.d[o * 2];
+  int taps = pc.bounds.d[o * 2 + 1];
+  int kbase = o * int(pc.ksize);
+  ivec3 ss = ivec3(1 << 21);
+  if (AXIS == 0u) {
+    int sy = int(pc.row0) + yy;
+    for (int i = 0; i < taps; i++) {
+      ss += fetchPixel(first + i, sy) * pc.kk.d[kbase + i];
+    }
+  } else {
+    int sx = xx;
+    int sy0 = int(pc.row0) + first;
+    for (int i = 0; i < taps; i++) {
+      ss += fetchPixel(sx, sy0 + i) * pc.kk.d[kbase + i];
+    }
+  }
+  return clamp(ss >> 22, ivec3(0), ivec3(255));
+}
+
+void main() {
+  uint tx = gl_LocalInvocationIndex & 15u;
+  uint ty = gl_LocalInvocationIndex >> 4u;
+  uint gx = gl_WorkGroupID.x * 16u + tx;
+  uint gy = gl_WorkGroupID.y * 16u + ty;
+  if (TO_PATCHES == 0u) {
+    uint x = gx;
+    uint y = gy;
+    if (x >= pc.outW || y >= pc.outH) return;
+    ivec3 v = sampleAt(x, y);
+    pc.dst.d[y * pc.outW + x] = uint(v.r) | (uint(v.g) << 8u) | (uint(v.b) << 16u);
+  } else {
+    uint x0 = gx * 2u;
+    uint y = gy;
+    if (x0 >= pc.outW || y >= pc.outH) return;
+    ivec3 p0 = sampleAt(x0, y);
+    ivec3 p1 = sampleAt(x0 + 1u, y);
+    uint ps = pc.patchSize;
+    uint row = (y / ps) * pc.grid + (x0 / ps);
+    uint col = ((y % ps) * ps + (x0 % ps)) * 3u;
+    uint w = (row * pc.kpad + col) >> 1u;
+    pc.dst.d[w + 0u] = packFloat2x16(f16vec2(float16_t(p0.r), float16_t(p0.g)));
+    pc.dst.d[w + 1u] = packFloat2x16(f16vec2(float16_t(p0.b), float16_t(p1.r)));
+    pc.dst.d[w + 2u] = packFloat2x16(f16vec2(float16_t(p1.g), float16_t(p1.b)));
+
+    uint pk = ps * ps * 3u;
+    if (col + 6u == pk) {
+      uint tailStart = (row * pc.kpad + pk) >> 1u;
+      uint tailEnd = ((row + 1u) * pc.kpad) >> 1u;
+      for (uint tw = tailStart; tw < tailEnd; tw++) {
+        pc.dst.d[tw] = 0u;
+      }
+    }
+  }
+}

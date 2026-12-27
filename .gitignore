@@ -27,3 +27,8 @@ keystore.properties
 # Local auto-tagger model bundles
 /models/
 *.tflite
+
+# Local reference repos
+/foidfinder/
+
+/images

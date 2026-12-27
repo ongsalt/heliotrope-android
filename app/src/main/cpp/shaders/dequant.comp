@@ -1,0 +1,74 @@
+#version 450
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_scalar_block_layout : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+
+layout(local_size_x = 256) in;
+
+layout(constant_id = 0) const uint TRANSPOSE = 0u;
+layout(constant_id = 1) const uint NUM_PLANES = 2u;
+
+layout(buffer_reference, scalar, buffer_reference_align = 4) readonly buffer UintBuf { uint d[]; };
+layout(buffer_reference, scalar, buffer_reference_align = 8) writeonly buffer Uvec2Buf { uvec2 d[]; };
+
+layout(push_constant) uniform PC {
+  UintBuf p0;
+  UintBuf p1;
+  UintBuf p2;
+  UintBuf p3;
+  UintBuf step;
+  Uvec2Buf outW;
+  uint rows;
+  uint cols;
+  uint totalWords;
+  uint stepRowOffset;
+} pc;
+
+float readF16(UintBuf buf, uint idx) {
+  vec2 pair = unpackHalf2x16(buf.d[idx >> 1u]);
+  return (idx & 1u) == 0u ? pair.x : pair.y;
+}
+
+uvec2 pack4x16(vec4 v) {
+  return uvec2(packFloat2x16(f16vec2(v.xy)), packFloat2x16(f16vec2(v.zw)));
+}
+
+void main() {
+  uint w = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
+  if (w >= pc.totalWords) return;
+
+  vec4 v;
+  if (TRANSPOSE == 0u) {
+    float s = readF16(pc.step, pc.stepRowOffset + (w * 4u) / pc.cols);
+    uint b0 = pc.p0.d[w];
+    uint b1 = (NUM_PLANES > 1u) ? pc.p1.d[w] : 0u;
+    uint b2 = (NUM_PLANES > 2u) ? pc.p2.d[w] : 0u;
+    uint b3 = (NUM_PLANES > 3u) ? pc.p3.d[w] : 0u;
+    for (uint e = 0u; e < 4u; e++) {
+      uint sh = 8u * e;
+      uint z = ((b0 >> sh) & 0xffu);
+      if (NUM_PLANES > 1u) z |= ((b1 >> sh) & 0xffu) << 8u;
+      if (NUM_PLANES > 2u) z |= ((b2 >> sh) & 0xffu) << 16u;
+      if (NUM_PLANES > 3u) z |= ((b3 >> sh) & 0xffu) << 24u;
+      int code = int(z >> 1u) ^ -int(z & 1u);
+      v[e] = float(code) * s;
+    }
+  } else {
+    uint rows4 = pc.rows / 4u;
+    uint c = w / rows4;
+    uint r0 = (w % rows4) * 4u;
+    for (uint e = 0u; e < 4u; e++) {
+      uint j = (r0 + e) * pc.cols + c;
+      uint jw = j >> 2u;
+      uint sh = (j & 3u) * 8u;
+      uint z = ((pc.p0.d[jw] >> sh) & 0xffu);
+      if (NUM_PLANES > 1u) z |= ((pc.p1.d[jw] >> sh) & 0xffu) << 8u;
+      if (NUM_PLANES > 2u) z |= ((pc.p2.d[jw] >> sh) & 0xffu) << 16u;
+      if (NUM_PLANES > 3u) z |= ((pc.p3.d[jw] >> sh) & 0xffu) << 24u;
+      int code = int(z >> 1u) ^ -int(z & 1u);
+      v[e] = float(code) * readF16(pc.step, pc.stepRowOffset + r0 + e);
+    }
+  }
+
+  pc.outW.d[w] = pack4x16(v);
+}

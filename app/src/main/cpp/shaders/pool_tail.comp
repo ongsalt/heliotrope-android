@@ -1,0 +1,112 @@
+#version 450
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_scalar_block_layout : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+
+// Pool tail:
+//   z_tree = LN_leaf(parent + z_child) * mass / (mass + 4)
+//   leaf[q][e] = z_tree[q] . leafW[q][:, e] + leafB[q][e]
+// One 256-thread workgroup per leaf query q.
+
+layout(local_size_x = 256) in;
+
+layout(constant_id = 0) const uint PER = 3u;   // D / 256 (3 for D=768)
+layout(constant_id = 1) const uint MAX_D = 768u;
+layout(constant_id = 2) const uint NUM_SG = 4u; // 256 / subgroupSize (4 for wave-64)
+
+layout(buffer_reference, scalar, buffer_reference_align = 4) readonly buffer UintRo { uint d[]; };
+layout(buffer_reference, scalar, buffer_reference_align = 4) readonly buffer FloatRo { float d[]; };
+layout(buffer_reference, scalar, buffer_reference_align = 4) writeonly buffer FloatWo { float d[]; };
+
+layout(push_constant) uniform PC {
+  FloatRo parent;
+  FloatRo zc;
+  FloatRo mass;
+  UintRo nw;
+  UintRo nb;
+  UintRo lw;
+  UintRo lb;
+  FloatWo leaf;
+  uint D;
+  uint Hp;
+  uint Q;
+  uint E;
+} pc;
+
+shared float sgPart[8];
+shared float zt[MAX_D];
+shared float part[256];
+
+float readF16(UintRo buf, uint idx) {
+  vec2 pair = unpackHalf2x16(buf.d[idx >> 1u]);
+  return (idx & 1u) == 0u ? pair.x : pair.y;
+}
+
+float wgAdd(float v) {
+  float s = subgroupAdd(v);
+  if (subgroupElect()) sgPart[gl_SubgroupID] = s;
+  barrier();
+  float tot = 0.0;
+  for (uint i = 0u; i < NUM_SG; i++) tot += sgPart[i];
+  barrier();
+  return tot;
+}
+
+void normInPlace(inout float v[PER], uint wIdx, uint t) {
+  float s = 0.0;
+  for (uint i = 0u; i < PER; i++) s += v[i];
+  float mean = wgAdd(s) / float(pc.D);
+  float q = 0.0;
+  for (uint i = 0u; i < PER; i++) {
+    v[i] -= mean;
+    q += v[i] * v[i];
+  }
+  float rstd = inversesqrt(wgAdd(q) / float(pc.D) + 1e-6);
+  for (uint i = 0u; i < PER; i++) {
+    uint c = t + i * 256u;
+    v[i] = v[i] * rstd * readF16(pc.nw, wIdx * pc.D + c) + readF16(pc.nb, wIdx * pc.D + c);
+  }
+}
+
+void main() {
+  uint t = gl_LocalInvocationIndex;
+  uint q = gl_WorkGroupID.x;
+
+  float v[PER];
+  for (uint i = 0u; i < PER; i++) {
+    uint j = q * pc.D + t + i * 256u;
+    v[i] = pc.parent.d[j] + pc.zc.d[j];
+  }
+  normInPlace(v, 2u, t);
+
+  float m = 0.0;
+  for (uint h = 0u; h < pc.Hp; h++) {
+    m += pc.mass.d[h * pc.Q + q];
+  }
+  m /= float(pc.Hp);
+  float gate = m / (m + 4.0);
+
+  for (uint i = 0u; i < PER; i++) {
+    zt[t + i * 256u] = v[i] * gate;
+  }
+  barrier();
+
+  uint parts = 256u / pc.E;
+  uint e = t % pc.E;
+  uint p = t / pc.E;
+  uint chunk = pc.D / parts;
+  float s = 0.0;
+  for (uint d = p * chunk; d < (p + 1u) * chunk; d++) {
+    s = fma(zt[d], readF16(pc.lw, (q * pc.D + d) * pc.E + e), s);
+  }
+  part[t] = s;
+  barrier();
+
+  if (p == 0u) {
+    float tot = readF16(pc.lb, q * pc.E + e);
+    for (uint i = 0u; i < parts; i++) tot += part[i * pc.E + e];
+    pc.leaf.d[q * pc.E + e] = tot;
+  }
+}
