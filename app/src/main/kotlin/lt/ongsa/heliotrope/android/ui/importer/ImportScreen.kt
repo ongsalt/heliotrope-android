@@ -142,7 +142,7 @@ fun ImportScreen(
 
   val revision by repository.revision.collectAsState()
   val autoTagSettings by autoTagManager.preferences.settings.collectAsState()
-  val activeTagger = remember(autoTagSettings.activeModelId, autoTagSettings.useGpu) {
+  val activeTagger = remember(autoTagSettings.activeModelId, autoTagSettings.useGpu, autoTagSettings.gpuPriority) {
     autoTagManager.activeTagger(autoTagSettings)
   }
   var vaultLookup by remember(sessionId) {

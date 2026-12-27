@@ -1,16 +1,14 @@
 package lt.ongsa.heliotrope.android.ui.settings
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -34,7 +32,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -47,6 +44,7 @@ import lt.ongsa.heliotrope.android.data.repository.VaultRepository
 import lt.ongsa.heliotrope.android.domain.model.VaultStats
 import lt.ongsa.heliotrope.android.ui.components.HeliotropeTopAppBar
 import lt.ongsa.heliotrope.android.ui.components.SettingsInfoRow
+import lt.ongsa.heliotrope.android.ui.components.SettingsRow
 import lt.ongsa.heliotrope.android.ui.components.SettingsSection
 import lt.ongsa.heliotrope.android.ui.components.SettingsSectionDivider
 import lt.ongsa.heliotrope.android.ui.components.formatByteSize
@@ -210,38 +208,29 @@ private fun SettingsNavRow(
   subtitle: String,
   onClick: () -> Unit,
 ) {
-  Row(
-    modifier = Modifier
-      .fillMaxWidth()
-      .clickable(onClick = onClick)
-      .padding(horizontal = 14.dp, vertical = 14.dp),
-    verticalAlignment = Alignment.CenterVertically,
-  ) {
-    Icon(
-      imageVector = icon,
-      contentDescription = null,
-      tint = MaterialTheme.colorScheme.primary,
-      modifier = Modifier.size(22.dp),
-    )
-    Spacer(Modifier.width(16.dp))
-    Column(modifier = Modifier.weight(1f)) {
-      Text(
-        text = title,
-        style = MaterialTheme.typography.bodyLarge,
+  SettingsRow(
+    title = title,
+    subtitle = subtitle,
+    onClick = onClick,
+    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
+    leadingSpacing = 16.dp,
+    trailingSpacing = 8.dp,
+    subtitleSpacing = 2.dp,
+    leading = {
+      Icon(
+        imageVector = icon,
+        contentDescription = null,
+        tint = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.size(22.dp),
       )
-      Spacer(Modifier.height(2.dp))
-      Text(
-        text = subtitle,
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    },
+    trailing = {
+      Icon(
+        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+        contentDescription = null,
+        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.size(20.dp),
       )
-    }
-    Spacer(Modifier.width(8.dp))
-    Icon(
-      imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-      contentDescription = null,
-      tint = MaterialTheme.colorScheme.onSurfaceVariant,
-      modifier = Modifier.size(20.dp),
-    )
-  }
+    },
+  )
 }

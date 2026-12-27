@@ -121,6 +121,7 @@ class LiteRtAutoTagger(
   val pack: InstalledModelPack,
   private val compilerCacheRoot: File,
   private val allowGpu: Boolean = true,
+  private val gpuPriority: LiteRtGpuPriority = LiteRtGpuPriority.LOW,
 ) : AutoTagger {
   private val appContext = context.applicationContext
   private val manifest = pack.manifest
@@ -237,19 +238,25 @@ class LiteRtAutoTagger(
     val env = Environment.create(appContext)
     environment = env
     val available = runCatching { env.getAvailableAccelerators() }.getOrDefault(setOf(Accelerator.CPU))
-    Log.i(TAG, "LiteRT available accelerators for $modelId (allowGpu=$allowGpu): $available")
+    Log.i(TAG, "LiteRT available accelerators for $modelId (allowGpu=$allowGpu, gpuPriority=${gpuPriority.key}): $available")
 
     val cpuOpts = CompiledModel.CpuOptions(
       numThreads = cpuThreads,
       xnnPackWeightCachePath = File(cacheDir, "${manifest.modelId}_$digestTag.xnnpack").absolutePath,
     )
+    val litertPriority = when (gpuPriority) {
+      LiteRtGpuPriority.LOW -> CompiledModel.GpuOptions.Priority.LOW
+      LiteRtGpuPriority.DEFAULT -> CompiledModel.GpuOptions.Priority.DEFAULT
+      LiteRtGpuPriority.NORMAL -> CompiledModel.GpuOptions.Priority.NORMAL
+      LiteRtGpuPriority.HIGH -> CompiledModel.GpuOptions.Priority.HIGH
+    }
     // FP32 compute avoids FP16 activation overflow in EVA02 LayerNorm/SwiGLU while keeping
     // weights compact (FP16) on disk. Priority.LOW lets HWUI/RenderThread preempt GPU inference
     // so UI stays responsive while tagging runs.
     val gpuOpts = CompiledModel.GpuOptions(
       allowSrcQuantizedFcConvOps = true,
       precision = CompiledModel.GpuOptions.Precision.FP32,
-      priority = CompiledModel.GpuOptions.Priority.LOW,
+      priority = litertPriority,
       serializationDir = cacheDir.absolutePath,
       modelCacheKey = cacheKey,
       serializeProgramCache = true,

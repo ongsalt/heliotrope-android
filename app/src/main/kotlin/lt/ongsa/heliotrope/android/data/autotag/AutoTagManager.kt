@@ -122,7 +122,17 @@ class AutoTagManager(
   fun setUseGpu(enabled: Boolean) {
     if (preferences.settings.value.useGpu == enabled) return
     preferences.setUseGpu(enabled)
-    // Close active LiteRT instances so the next run recompiles with the updated accelerator setting.
+    closeLiveLiteRtTaggers()
+  }
+
+  fun setGpuPriority(priority: LiteRtGpuPriority) {
+    if (preferences.settings.value.gpuPriority == priority) return
+    preferences.setGpuPriority(priority)
+    closeLiveLiteRtTaggers()
+  }
+
+  private fun closeLiveLiteRtTaggers() {
+    // Close active LiteRT instances so the next run recompiles with the updated accelerator settings.
     synchronized(lock) {
       val litertIds = liveTaggers.filterValues { it.pack.runtime == ModelPackRuntime.LITERT }.keys.toList()
       litertIds.forEach { id ->
@@ -239,6 +249,7 @@ class AutoTagManager(
             pack = pack,
             compilerCacheRoot = cacheRoot,
             allowGpu = settings.useGpu,
+            gpuPriority = settings.gpuPriority,
           )
         }
         LiveTaggerEntry(pack = pack, tagger = tagger)
@@ -267,7 +278,7 @@ class AutoTagManager(
           defaultInfo.copy(
             displayName = pack.manifest.displayName,
             shortName = pack.manifest.shortName,
-            sizeLabel = "Installed · ${formatByteSize(pack.totalBytes)}",
+            sizeLabel = formatByteSize(pack.totalBytes),
             inputSizePx = pack.manifest.inputSizePx,
             isAvailableNow = true,
           ),
@@ -295,7 +306,7 @@ class AutoTagManager(
               }
               append("${m.tagCount} tags · $kindLabel")
             },
-            sizeLabel = "Installed · ${formatByteSize(pack.totalBytes)}",
+            sizeLabel = formatByteSize(pack.totalBytes),
             inputSizePx = m.inputSizePx,
             isAvailableNow = true,
           ),

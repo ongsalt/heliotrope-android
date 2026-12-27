@@ -28,10 +28,24 @@ enum class AutoTagMode(val key: String, val label: String) {
   }
 }
 
+enum class LiteRtGpuPriority(val key: String, val label: String) {
+  LOW("low", "Low"),
+  DEFAULT("default", "Default"),
+  NORMAL("normal", "Normal"),
+  HIGH("high", "High"),
+  ;
+
+  companion object {
+    fun fromKey(raw: String?): LiteRtGpuPriority =
+      entries.firstOrNull { it.key == raw } ?: LOW
+  }
+}
+
 data class AutoTagSettings(
   val activeModelId: String? = null,
   val mode: AutoTagMode = AutoTagMode.SUGGEST_ONLY,
   val useGpu: Boolean = true,
+  val gpuPriority: LiteRtGpuPriority = LiteRtGpuPriority.LOW,
   val suggestThreshold: Float = 0.35f,
   val autoAcceptThreshold: Float = 0.85f,
   val includeArtist: Boolean = true,
@@ -146,7 +160,7 @@ val DEFAULT_AUTO_TAG_MODEL_CATALOG: List<AutoTagModelInfo> = listOf(
     id = VULKAN_HARUKA_MODEL_ID,
     displayName = "Haruka Tagger (Vulkan)",
     shortName = "Haruka VK",
-    description = "Vulkan 1.3 · 98.8k Danbooru tags (haruka-compressed)",
+    description = "Vulkan 1.3 · 98.8k Danbooru tags (alpindale/haruka-compressed)",
     sizeLabel = "Not installed · ~187 MB",
     inputSizePx = 448,
     isAvailableNow = false,
@@ -155,7 +169,7 @@ val DEFAULT_AUTO_TAG_MODEL_CATALOG: List<AutoTagModelInfo> = listOf(
     id = "haruka-tagger-fp16",
     displayName = "Haruka Tagger (FP16)",
     shortName = "Haruka FP16",
-    description = "FP16 weights · 98.8k Danbooru tags",
+    description = "LiteRT · FP16 weights · 98.8k Danbooru tags",
     sizeLabel = "Not installed · ~390 MB",
     inputSizePx = 448,
     isAvailableNow = false,

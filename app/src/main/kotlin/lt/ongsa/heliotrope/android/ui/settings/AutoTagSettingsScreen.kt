@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -68,11 +69,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import lt.ongsa.heliotrope.android.data.autotag.AutoTagManager
 import lt.ongsa.heliotrope.android.data.autotag.AutoTagMode
+import lt.ongsa.heliotrope.android.data.autotag.LiteRtGpuPriority
 import lt.ongsa.heliotrope.android.data.autotag.ModelPackImportProgress
 import lt.ongsa.heliotrope.android.data.autotag.PredictionCacheStats
 import lt.ongsa.heliotrope.android.ui.components.ConfidenceSlider
 import lt.ongsa.heliotrope.android.ui.components.HeliotropeTopAppBar
 import lt.ongsa.heliotrope.android.ui.components.SettingsInfoRow
+import lt.ongsa.heliotrope.android.ui.components.SettingsRow
 import lt.ongsa.heliotrope.android.ui.components.SettingsSection
 import lt.ongsa.heliotrope.android.ui.components.SettingsSectionDivider
 import lt.ongsa.heliotrope.android.ui.components.formatByteSize
@@ -331,13 +334,57 @@ fun AutoTagSettingsScreen(
             )
           }
         }
-        SettingsSectionDivider()
+      }
+
+      // LiteRT OpenCL accelerator settings
+      SettingsSection(title = "LiteRT Accelerator") {
         ToggleRow(
           title = "Use GPU acceleration",
-          subtitle = "Run classifier on GPU (OpenCL); disable to force CPU",
+          subtitle = "Run LiteRT classifier on GPU (OpenCL); disable to force CPU",
           checked = settings.useGpu,
           onCheckedChange = autoTagManager::setUseGpu,
         )
+        if (settings.useGpu) {
+          SettingsSectionDivider()
+          Column(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Text("GPU priority", style = MaterialTheme.typography.bodyMedium)
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+              LiteRtGpuPriority.entries.forEachIndexed { idx, priority ->
+                SegmentedButton(
+                  selected = settings.gpuPriority == priority,
+                  onClick = { autoTagManager.setGpuPriority(priority) },
+                  shape = SegmentedButtonDefaults.itemShape(
+                    index = idx,
+                    count = LiteRtGpuPriority.entries.size,
+                  ),
+                ) {
+                  Text(priority.label, style = MaterialTheme.typography.labelSmall)
+                }
+              }
+            }
+            Text(
+              text = when (settings.gpuPriority) {
+                LiteRtGpuPriority.LOW -> "Keeps the UI responsive during inference (default). Note: Normal priority will block the UI."
+                LiteRtGpuPriority.DEFAULT -> "Driver default queue priority. May block the UI (Normal priority will block the UI)."
+                LiteRtGpuPriority.NORMAL -> "Warning: Normal priority will block the UI while tagging runs."
+                LiteRtGpuPriority.HIGH -> "Warning: High priority will block the UI while tagging runs."
+              },
+              style = MaterialTheme.typography.bodySmall,
+              color = if (settings.gpuPriority == LiteRtGpuPriority.NORMAL ||
+                settings.gpuPriority == LiteRtGpuPriority.HIGH
+              ) {
+                MaterialTheme.colorScheme.error
+              } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+              },
+            )
+          }
+        }
       }
 
       // Behavior & thresholds
@@ -595,41 +642,32 @@ private fun ModelRadioRow(
   onSelect: () -> Unit,
   onDelete: (() -> Unit)? = null,
 ) {
-  Row(
-    modifier = Modifier
-      .fillMaxWidth()
-      .then(if (enabled) Modifier.clickable(onClick = onSelect) else Modifier)
-      .padding(horizontal = 10.dp, vertical = 10.dp),
-    verticalAlignment = Alignment.CenterVertically,
-  ) {
-    RadioButton(
-      selected = selected,
-      onClick = onSelect,
-      enabled = enabled,
-    )
-    Spacer(Modifier.width(8.dp))
-    Column(modifier = Modifier.weight(1f)) {
-      Text(
-        text = title,
-        style = MaterialTheme.typography.bodyLarge,
-        color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+  SettingsRow(
+    title = title,
+    subtitle = subtitle,
+    enabled = enabled,
+    onClick = onSelect,
+    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+    leadingSpacing = 8.dp,
+    leading = {
+      RadioButton(
+        selected = selected,
+        onClick = onSelect,
+        enabled = enabled,
       )
-      Text(
-        text = subtitle,
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-      )
-    }
-    if (onDelete != null) {
-      IconButton(onClick = onDelete) {
-        Icon(
-          imageVector = Icons.Default.DeleteOutline,
-          contentDescription = "Remove $title",
-          tint = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+    },
+    trailing = onDelete?.let { delete ->
+      {
+        IconButton(onClick = delete) {
+          Icon(
+            imageVector = Icons.Default.DeleteOutline,
+            contentDescription = "Remove $title",
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
       }
-    }
-  }
+    },
+  )
 }
 
 @Composable
@@ -639,22 +677,13 @@ private fun ToggleRow(
   checked: Boolean,
   onCheckedChange: (Boolean) -> Unit,
 ) {
-  Row(
-    modifier = Modifier
-      .fillMaxWidth()
-      .clickable { onCheckedChange(!checked) }
-      .padding(horizontal = 14.dp, vertical = 10.dp),
-    verticalAlignment = Alignment.CenterVertically,
-  ) {
-    Column(modifier = Modifier.weight(1f)) {
-      Text(text = title, style = MaterialTheme.typography.bodyMedium)
-      Text(
-        text = subtitle,
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-      )
-    }
-    Spacer(Modifier.width(12.dp))
-    Switch(checked = checked, onCheckedChange = onCheckedChange)
-  }
+  SettingsRow(
+    title = title,
+    subtitle = subtitle,
+    onClick = { onCheckedChange(!checked) },
+    titleStyle = MaterialTheme.typography.bodyMedium,
+    trailing = {
+      Switch(checked = checked, onCheckedChange = onCheckedChange)
+    },
+  )
 }

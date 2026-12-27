@@ -21,6 +21,7 @@ class AutoTagPreferences(context: Context) {
   private fun loadSettings(): AutoTagSettings {
     val activeModel = prefs.getString(KEY_ACTIVE_MODEL, null)?.takeIf { it.isNotBlank() }
     val mode = AutoTagMode.fromKey(prefs.getString(KEY_MODE, null))
+    val gpuPriority = LiteRtGpuPriority.fromKey(prefs.getString(KEY_GPU_PRIORITY, null))
     val suggestThresh = prefs.getFloat(KEY_SUGGEST_THRESHOLD, 0.35f).coerceIn(0.20f, 0.95f)
     val autoAcceptThresh = prefs.getFloat(KEY_AUTO_ACCEPT_THRESHOLD, 0.85f).coerceIn(0.40f, 0.99f)
     val blocked = prefs.getStringSet(KEY_BLOCKED_TAGS, emptySet())
@@ -33,6 +34,7 @@ class AutoTagPreferences(context: Context) {
       activeModelId = activeModel,
       mode = mode,
       useGpu = prefs.getBoolean(KEY_USE_GPU, true),
+      gpuPriority = gpuPriority,
       suggestThreshold = suggestThresh,
       autoAcceptThreshold = autoAcceptThresh,
       includeArtist = prefs.getBoolean(KEY_INCLUDE_ARTIST, true),
@@ -53,6 +55,7 @@ class AutoTagPreferences(context: Context) {
       .putString(KEY_ACTIVE_MODEL, next.activeModelId)
       .putString(KEY_MODE, next.mode.key)
       .putBoolean(KEY_USE_GPU, next.useGpu)
+      .putString(KEY_GPU_PRIORITY, next.gpuPriority.key)
       .putFloat(KEY_SUGGEST_THRESHOLD, next.suggestThreshold)
       .putFloat(KEY_AUTO_ACCEPT_THRESHOLD, next.autoAcceptThreshold)
       .putBoolean(KEY_INCLUDE_ARTIST, next.includeArtist)
@@ -71,6 +74,8 @@ class AutoTagPreferences(context: Context) {
   fun setMode(mode: AutoTagMode) = update { it.copy(mode = mode) }
 
   fun setUseGpu(enabled: Boolean) = update { it.copy(useGpu = enabled) }
+
+  fun setGpuPriority(priority: LiteRtGpuPriority) = update { it.copy(gpuPriority = priority) }
 
   fun setSuggestThreshold(value: Float) = update {
     val clamped = value.coerceIn(0.20f, 0.95f)
@@ -118,6 +123,7 @@ class AutoTagPreferences(context: Context) {
     const val KEY_ACTIVE_MODEL = "active_model_id"
     const val KEY_MODE = "mode"
     const val KEY_USE_GPU = "use_gpu"
+    const val KEY_GPU_PRIORITY = "gpu_priority"
     const val KEY_SUGGEST_THRESHOLD = "suggest_threshold"
     const val KEY_AUTO_ACCEPT_THRESHOLD = "auto_accept_threshold"
     const val KEY_INCLUDE_ARTIST = "include_artist"
