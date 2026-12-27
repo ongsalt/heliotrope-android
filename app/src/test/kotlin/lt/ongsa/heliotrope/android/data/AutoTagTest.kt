@@ -196,7 +196,7 @@ class AutoTagTest {
   @Test
   fun liteRtPackStoreParsesTagsCsvAndValidatesSizes() {
     val root = tempFolder.newFolder("models")
-    val packDir = File(root, "haruka-tagger-int8").apply { mkdirs() }
+    val packDir = File(root, "haruka-tagger-fp16").apply { mkdirs() }
     val modelFile = File(packDir, "model.tflite").apply { writeBytes(ByteArray(128) { 7 }) }
     val tagsCsv = File(packDir, "tags.csv").apply {
       writeText(
@@ -215,9 +215,9 @@ class AutoTagTest {
       """
       {
         "schemaVersion": 1,
-        "modelId": "haruka-tagger-int8",
-        "displayName": "Haruka Tagger (INT8)",
-        "shortName": "Haruka INT8",
+        "modelId": "haruka-tagger-fp16",
+        "displayName": "Haruka Tagger (FP16)",
+        "shortName": "Haruka FP16",
         "inputSizePx": 448,
         "tagCount": 6,
         "files": {
@@ -231,7 +231,7 @@ class AutoTagTest {
     val store = LiteRtModelPackStore(listOf(root))
     val scanned = store.scanInstalled()
     assertEquals(1, scanned.size)
-    assertEquals("haruka-tagger-int8", scanned.first().modelId)
+    assertEquals("haruka-tagger-fp16", scanned.first().modelId)
 
     val vocab = parseTagsCsv(tagsCsv, expectedCount = 6)
     assertEquals(6, vocab.size)
@@ -295,9 +295,9 @@ class AutoTagTest {
     val validManifest = """
       {
         "schemaVersion": 1,
-        "modelId": "haruka-tagger-int8",
-        "displayName": "Haruka Tagger (INT8)",
-        "shortName": "Haruka INT8",
+        "modelId": "haruka-tagger-fp16",
+        "displayName": "Haruka Tagger (FP16)",
+        "shortName": "Haruka FP16",
         "inputSizePx": 448,
         "tagCount": 2,
         "files": {
@@ -310,20 +310,20 @@ class AutoTagTest {
     // 1. Nested-folder .zip import succeeds and is discovered by scanInstalled()
     val zipBytes = ByteArrayOutputStream().apply {
       ZipOutputStream(this).use { zip ->
-        zip.putNextEntry(ZipEntry("haruka-tagger-int8/model.tflite"))
+        zip.putNextEntry(ZipEntry("haruka-tagger-fp16/model.tflite"))
         zip.write(modelBytes)
         zip.closeEntry()
-        zip.putNextEntry(ZipEntry("haruka-tagger-int8/tags.csv"))
+        zip.putNextEntry(ZipEntry("haruka-tagger-fp16/tags.csv"))
         zip.write(tagsBytes)
         zip.closeEntry()
-        zip.putNextEntry(ZipEntry("haruka-tagger-int8/manifest.json"))
+        zip.putNextEntry(ZipEntry("haruka-tagger-fp16/manifest.json"))
         zip.write(validManifest)
         zip.closeEntry()
       }
     }.toByteArray()
 
     val importedZip = store.importFromZipStream(ByteArrayInputStream(zipBytes), totalHintBytes = zipBytes.size.toLong())
-    assertEquals("haruka-tagger-int8", importedZip.modelId)
+    assertEquals("haruka-tagger-fp16", importedZip.modelId)
     assertEquals(1, store.scanInstalled().size)
 
     // 2. Named-stream (folder) import succeeds and replaces cleanly
@@ -335,7 +335,7 @@ class AutoTagTest {
     val importedFolder = store.importFromNamedStreams(
       openStream = { name -> files[name]?.let { ByteArrayInputStream(it) } },
     )
-    assertEquals("haruka-tagger-int8", importedFolder.modelId)
+    assertEquals("haruka-tagger-fp16", importedFolder.modelId)
     assertEquals(1, store.scanInstalled().size)
 
     // 3. Corrupted checksum is rejected and leaves no staging leftovers

@@ -8,6 +8,7 @@ import android.graphics.ColorSpace
 import android.graphics.ImageDecoder
 import android.graphics.Paint
 import android.graphics.Rect
+import android.os.Process
 import android.os.SystemClock
 import android.util.Log
 import com.google.ai.edge.litert.Accelerator
@@ -138,9 +139,16 @@ class LiteRtAutoTagger(
   private val _runtimeStatus = MutableStateFlow<String?>(null)
   override val runtimeStatus: StateFlow<String?> = _runtimeStatus.asStateFlow()
 
-  // Dedicated single OS thread for LiteRT GPU context affinity.
+  // Dedicated single OS thread for LiteRT GPU context affinity, kept at background priority so
+  // model compilation, preprocessing, and host dispatch don't compete with Compose UI threads.
   private val executor = Executors.newSingleThreadExecutor { runnable ->
-    Thread(runnable, "heliotrope-litert-${manifest.modelId}").apply {
+    Thread(
+      {
+        Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
+        runnable.run()
+      },
+      "heliotrope-litert-${manifest.modelId}",
+    ).apply {
       isDaemon = true
     }
   }
@@ -236,10 +244,12 @@ class LiteRtAutoTagger(
       xnnPackWeightCachePath = File(cacheDir, "${manifest.modelId}_$digestTag.xnnpack").absolutePath,
     )
     // FP32 compute avoids FP16 activation overflow in EVA02 LayerNorm/SwiGLU while keeping
-    // weights compact (FP16/INT8) on disk.
+    // weights compact (FP16) on disk. Priority.LOW lets HWUI/RenderThread preempt GPU inference
+    // so UI stays responsive while tagging runs.
     val gpuOpts = CompiledModel.GpuOptions(
       allowSrcQuantizedFcConvOps = true,
       precision = CompiledModel.GpuOptions.Precision.FP32,
+      priority = CompiledModel.GpuOptions.Priority.LOW,
       serializationDir = cacheDir.absolutePath,
       modelCacheKey = cacheKey,
       serializeProgramCache = true,

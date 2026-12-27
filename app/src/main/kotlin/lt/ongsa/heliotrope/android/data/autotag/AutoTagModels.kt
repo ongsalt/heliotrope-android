@@ -141,19 +141,10 @@ const val PREVIEW_TAGGER_MODEL_ID = "preview_heuristic_v1"
 
 val DEFAULT_AUTO_TAG_MODEL_CATALOG: List<AutoTagModelInfo> = listOf(
   AutoTagModelInfo(
-    id = "haruka-tagger-int8",
-    displayName = "Haruka Tagger (INT8)",
-    shortName = "Haruka INT8",
-    description = "Compact INT8 weights · 98.8k Danbooru tags (Recommended)",
-    sizeLabel = "Not installed · ~202 MB",
-    inputSizePx = 448,
-    isAvailableNow = false,
-  ),
-  AutoTagModelInfo(
     id = "haruka-tagger-fp16",
     displayName = "Haruka Tagger (FP16)",
     shortName = "Haruka FP16",
-    description = "Full FP16 weights · 98.8k Danbooru tags · Highest accuracy",
+    description = "FP16 weights · 98.8k Danbooru tags",
     sizeLabel = "Not installed · ~390 MB",
     inputSizePx = 448,
     isAvailableNow = false,
