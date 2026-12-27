@@ -3,7 +3,6 @@ package lt.ongsa.heliotrope.android.ui.components
 import android.app.ActivityManager
 import android.content.Context
 import android.graphics.ImageDecoder
-import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
@@ -19,6 +18,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import java.io.File
+import java.lang.ref.WeakReference
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -45,10 +45,158 @@ val LocalVaultImageCache = compositionLocalOf<VaultImageCache> {
   error("LocalVaultImageCache not provided")
 }
 
-private data class CachedImage(
-  val bitmap: ImageBitmap,
-  val sizeKb: Int,
-)
+internal enum class ImageCacheTier {
+  THUMBNAIL,
+  HERO,
+  FULLSCREEN,
+}
+
+/**
+ * Thread-safe 3-tier strong cache (`THUMBNAIL` LRU, `HERO` LRU, 1-slot `FULLSCREEN`) backed by a
+ * Coil/Glide-style weak active-resources map (`weakCache`).
+ *
+ * - Separate strong pools prevent 4096px fullscreen decodes from evicting 1600px heroes and prevent
+ *   1600px heroes from evicting visible gallery thumbnails.
+ * - `weakCache` keeps any bitmap still strongly referenced by a mounted composable (e.g. a visible
+ *   `GalleryGrid` cell or `PostDetailHeroImage`) synchronously reachable on Frame 0 even after LRU
+ *   eviction or `onTrimMemory`, at zero extra memory cost.
+ */
+internal class TieredImageMemoryCache<V : Any>(
+  thumbBudgetKb: Int,
+  heroBudgetKb: Int,
+) {
+  private data class Entry<V>(
+    val value: V,
+    val sizeKb: Int,
+  )
+
+  private class BoundedLru<V>(
+    val maxKb: Int,
+  ) {
+    private val map = LinkedHashMap<String, Entry<V>>(32, 0.75f, true)
+    var currentKb: Int = 0
+      private set
+
+    fun get(key: String): V? = map[key]?.value
+
+    fun put(key: String, value: V, sizeKb: Int) {
+      val safeSize = sizeKb.coerceAtLeast(1)
+      map.remove(key)?.let { currentKb -= it.sizeKb }
+      if (safeSize > maxKb) {
+        // Never allow a single oversized bitmap to wipe the entire pool.
+        return
+      }
+      map[key] = Entry(value, safeSize)
+      currentKb += safeSize
+      trimToSize(maxKb)
+    }
+
+    fun remove(key: String) {
+      map.remove(key)?.let { currentKb -= it.sizeKb }
+    }
+
+    fun trimToSize(targetKb: Int) {
+      val limit = targetKb.coerceAtLeast(0)
+      val it = map.entries.iterator()
+      while (currentKb > limit && it.hasNext()) {
+        val eldest = it.next()
+        currentKb -= eldest.value.sizeKb
+        it.remove()
+      }
+    }
+
+    fun clear() {
+      map.clear()
+      currentKb = 0
+    }
+  }
+
+  private val lock = Any()
+  private val thumbPool = BoundedLru<V>(thumbBudgetKb.coerceAtLeast(1))
+  private val heroPool = BoundedLru<V>(heroBudgetKb.coerceAtLeast(1))
+  private var fullscreenKey: String? = null
+  private var fullscreenValue: V? = null
+  private val weakCache = HashMap<String, WeakReference<V>>()
+  private var opsSinceCleanup = 0
+
+  fun get(key: String): V? = synchronized(lock) {
+    heroPool.get(key)?.let { return it }
+    thumbPool.get(key)?.let { return it }
+    if (key == fullscreenKey) {
+      fullscreenValue?.let { return it }
+    }
+    val ref = weakCache[key] ?: return null
+    val live = ref.get()
+    if (live == null) {
+      weakCache.remove(key)
+    }
+    live
+  }
+
+  fun put(tier: ImageCacheTier, key: String, value: V, sizeKb: Int) {
+    synchronized(lock) {
+      when (tier) {
+        ImageCacheTier.THUMBNAIL -> thumbPool.put(key, value, sizeKb)
+        ImageCacheTier.HERO -> heroPool.put(key, value, sizeKb)
+        ImageCacheTier.FULLSCREEN -> {
+          fullscreenKey = key
+          fullscreenValue = value
+        }
+      }
+      weakCache[key] = WeakReference(value)
+      if (++opsSinceCleanup >= 32) {
+        opsSinceCleanup = 0
+        sweepDeadWeakEntriesLocked()
+      }
+    }
+  }
+
+  fun remove(key: String) {
+    synchronized(lock) {
+      thumbPool.remove(key)
+      heroPool.remove(key)
+      if (fullscreenKey == key) {
+        fullscreenKey = null
+        fullscreenValue = null
+      }
+      weakCache.remove(key)
+    }
+  }
+
+  fun trimToHalf() {
+    synchronized(lock) {
+      thumbPool.trimToSize(thumbPool.maxKb / 2)
+      heroPool.trimToSize(heroPool.maxKb / 2)
+      fullscreenKey = null
+      fullscreenValue = null
+      sweepDeadWeakEntriesLocked()
+    }
+  }
+
+  fun evictStrong() {
+    synchronized(lock) {
+      thumbPool.clear()
+      heroPool.clear()
+      fullscreenKey = null
+      fullscreenValue = null
+      sweepDeadWeakEntriesLocked()
+    }
+  }
+
+  internal fun weakEntryCountForTest(): Int = synchronized(lock) {
+    sweepDeadWeakEntriesLocked()
+    weakCache.size
+  }
+
+  private fun sweepDeadWeakEntriesLocked() {
+    val it = weakCache.entries.iterator()
+    while (it.hasNext()) {
+      if (it.next().value.get() == null) {
+        it.remove()
+      }
+    }
+  }
+}
 
 /**
  * Pure-Kotlin ref-counted singleflight coalescer.
@@ -140,17 +288,33 @@ internal class SingleflightDecoder<K : Any, V : Any>(
 
 fun defaultImageMemoryCacheKb(context: Context): Int {
   val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-  val memClassMb = am?.memoryClass ?: 256
-  // 25% of app heap class, clamped to [32 MB, 192 MB].
-  return (memClassMb / 4).coerceIn(32, 192) * 1024
+  val totalMb = if (am != null) {
+    val memInfo = ActivityManager.MemoryInfo()
+    am.getMemoryInfo(memInfo)
+    (memInfo.totalMem / (1024L * 1024L)).toInt()
+  } else {
+    0
+  }
+  val targetMb = if (totalMb > 0) {
+    // ALLOCATOR_HARDWARE bitmaps live in native GraphicBuffer memory, not the Java heap.
+    // ~2% of device RAM, clamped to [64 MB, 192 MB] (32–96 MB each for thumbnail & hero pools).
+    (totalMb / 50).coerceIn(64, 192)
+  } else {
+    val memClassMb = am?.memoryClass ?: 256
+    (memClassMb / 2).coerceIn(64, 192)
+  }
+  return targetMb * 1024
 }
 
 /**
  * Lightweight local-file image cache & decoder backed directly by Android 15+ [ImageDecoder]
- * (`ALLOCATOR_HARDWARE`, automatic EXIF orientation + color-space handling) and a byte-budgeted
- * [LruCache].
+ * (`ALLOCATOR_HARDWARE`, automatic EXIF orientation + color-space handling) and a 3-tier
+ * [TieredImageMemoryCache] (separate thumbnail, hero, and 1-slot fullscreen pools + weak
+ * active-resources fallback).
  *
  * - Cache hits are synchronous (`getCached`) with zero coroutine/painter allocation.
+ * - Any bitmap still held on screen remains synchronously reachable via the weak active-resources
+ *   layer even after LRU eviction or `onTrimMemory`, eliminating Frame-0 hero handoff flicker.
  * - Concurrent cold requests for the same key (e.g. `VisitHeroOverlay` + `PostDetailHeroImage`)
  *   coalesce via [SingleflightDecoder] so each local image decodes at most once.
  * - Separate bounded IO dispatchers keep thumbnail & hero decodes from starving UI/RenderThread.
@@ -167,42 +331,34 @@ class VaultImageCache(
   private val heroDispatcher = Dispatchers.IO.limitedParallelism(heroConcurrency.coerceAtLeast(1))
   private val singleflight = SingleflightDecoder<String, ImageBitmap>(scope)
 
-  private val thumbBudgetKb = (maxMemoryKb * 35 / 100).coerceAtLeast(8 * 1024)
-  private val fullBudgetKb = (maxMemoryKb - thumbBudgetKb).coerceAtLeast(16 * 1024)
+  private val thumbBudgetKb = (maxMemoryKb / 2).coerceAtLeast(16 * 1024)
+  private val heroBudgetKb = (maxMemoryKb - thumbBudgetKb).coerceAtLeast(16 * 1024)
+  private val memoryCache = TieredImageMemoryCache<ImageBitmap>(
+    thumbBudgetKb = thumbBudgetKb,
+    heroBudgetKb = heroBudgetKb,
+  )
 
-  // Separate thumbnail and full-res caches so 1600px hero / 4096px fullscreen decodes never
-  // evict visible gallery thumbnails needed as instant Frame-0 placeholders.
-  private val thumbCache = object : LruCache<String, CachedImage>(thumbBudgetKb) {
-    override fun sizeOf(key: String, value: CachedImage): Int = value.sizeKb
-  }
-  private val fullCache = object : LruCache<String, CachedImage>(fullBudgetKb) {
-    override fun sizeOf(key: String, value: CachedImage): Int = value.sizeKb
-  }
-
-  fun getCached(key: String): ImageBitmap? =
-    fullCache.get(key)?.bitmap ?: thumbCache.get(key)?.bitmap
+  fun getCached(key: String): ImageBitmap? = memoryCache.get(key)
 
   fun evictAll() {
-    thumbCache.evictAll()
-    fullCache.evictAll()
+    memoryCache.evictStrong()
   }
 
   fun trimToHalf() {
-    thumbCache.trimToSize(thumbCache.maxSize() / 2)
-    fullCache.trimToSize(fullCache.maxSize() / 2)
+    memoryCache.trimToHalf()
   }
 
   fun evictPost(sha256: String) {
-    thumbCache.remove(thumbnailCacheKey(sha256))
-    fullCache.remove(heroImageCacheKey(sha256))
+    memoryCache.remove(thumbnailCacheKey(sha256))
+    memoryCache.remove(heroImageCacheKey(sha256))
   }
 
   suspend fun loadThumbnail(sha256: String, mediaFile: File): ImageBitmap? {
     val key = thumbnailCacheKey(sha256)
     return singleflight.getOrDecode(
       key = key,
-      fastLookup = { thumbCache.get(key)?.bitmap },
-      onDecoded = { putThumb(key, it) },
+      fastLookup = { memoryCache.get(key) },
+      onDecoded = { memoryCache.put(ImageCacheTier.THUMBNAIL, key, it, bitmapSizeKb(it)) },
       dispatcher = thumbDispatcher,
     ) {
       val thumbFile = thumbnailStore.getOrCreate(sha256, mediaFile)
@@ -219,8 +375,8 @@ class VaultImageCache(
     val key = heroImageCacheKey(sha256)
     return singleflight.getOrDecode(
       key = key,
-      fastLookup = { fullCache.get(key)?.bitmap },
-      onDecoded = { putFull(key, it) },
+      fastLookup = { memoryCache.get(key) },
+      onDecoded = { memoryCache.put(ImageCacheTier.HERO, key, it, bitmapSizeKb(it)) },
       dispatcher = heroDispatcher,
     ) {
       decodeHardwareImageBitmap(mediaFile, maxDimensionPx = HERO_MAX_DIMENSION_PX)
@@ -233,10 +389,15 @@ class VaultImageCache(
 
   suspend fun loadFile(file: File, maxDimensionPx: Int?): ImageBitmap? {
     val key = fileCacheKey(file, maxDimensionPx)
+    val tier = when {
+      maxDimensionPx != null && maxDimensionPx <= DEFAULT_THUMB_MAX_LONG_SIDE_PX -> ImageCacheTier.THUMBNAIL
+      maxDimensionPx != null && maxDimensionPx <= HERO_MAX_DIMENSION_PX -> ImageCacheTier.HERO
+      else -> ImageCacheTier.FULLSCREEN
+    }
     return singleflight.getOrDecode(
       key = key,
-      fastLookup = { fullCache.get(key)?.bitmap },
-      onDecoded = { putFull(key, it) },
+      fastLookup = { memoryCache.get(key) },
+      onDecoded = { memoryCache.put(tier, key, it, bitmapSizeKb(it)) },
       dispatcher = heroDispatcher,
     ) {
       decodeHardwareImageBitmap(file, maxDimensionPx = maxDimensionPx)
@@ -245,14 +406,6 @@ class VaultImageCache(
 
   fun fileCacheKey(file: File, maxDimensionPx: Int?): String =
     "file:${file.absolutePath}:${file.lastModified()}:${maxDimensionPx ?: 0}"
-
-  private fun putThumb(key: String, bitmap: ImageBitmap) {
-    thumbCache.put(key, CachedImage(bitmap = bitmap, sizeKb = bitmapSizeKb(bitmap)))
-  }
-
-  private fun putFull(key: String, bitmap: ImageBitmap) {
-    fullCache.put(key, CachedImage(bitmap = bitmap, sizeKb = bitmapSizeKb(bitmap)))
-  }
 
   private fun bitmapSizeKb(bitmap: ImageBitmap): Int {
     val bytes = bitmap.width.toLong() * bitmap.height.toLong() * 4L
