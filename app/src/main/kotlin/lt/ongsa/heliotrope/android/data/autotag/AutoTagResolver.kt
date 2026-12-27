@@ -61,7 +61,7 @@ fun isNamespaceEnabled(namespace: TagNamespace, settings: AutoTagSettings): Bool
     TagNamespace.COPYRIGHT -> settings.includeCopyright
     TagNamespace.GENERAL -> settings.includeGeneral
     TagNamespace.META -> settings.includeRatingAsMeta
-    TagNamespace.ARTIST -> true
+    TagNamespace.ARTIST -> settings.includeArtist
   }
 
 /**

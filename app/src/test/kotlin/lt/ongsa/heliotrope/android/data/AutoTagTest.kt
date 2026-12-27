@@ -13,9 +13,14 @@ import lt.ongsa.heliotrope.android.data.autotag.AutoTagPredictionCache
 import lt.ongsa.heliotrope.android.data.autotag.AutoTagPredictionSet
 import lt.ongsa.heliotrope.android.data.autotag.AutoTagSettings
 import lt.ongsa.heliotrope.android.data.autotag.AutoTagger
+import lt.ongsa.heliotrope.android.data.autotag.LiteRtModelPackStore
 import lt.ongsa.heliotrope.android.data.autotag.RawTagPrediction
 import lt.ongsa.heliotrope.android.data.autotag.VaultTagLookupIndex
 import lt.ongsa.heliotrope.android.data.autotag.aggregateBatchSharedSuggestions
+import lt.ongsa.heliotrope.android.data.autotag.argbPixelsToNhwcFloat
+import lt.ongsa.heliotrope.android.data.autotag.computeLetterboxPlacement
+import lt.ongsa.heliotrope.android.data.autotag.extractTopPredictions
+import lt.ongsa.heliotrope.android.data.autotag.parseTagsCsv
 import lt.ongsa.heliotrope.android.data.autotag.resolveAutoTagSuggestions
 import lt.ongsa.heliotrope.android.data.autotag.selectEvenlySpacedIndices
 import lt.ongsa.heliotrope.android.domain.model.TagEntity
@@ -180,5 +185,94 @@ class AutoTagTest {
     val cached = queue.runOrGetCached("sha_a", fA, fakeTagger, priority = 0)
     assertTrue(cached.isSuccess)
     assertEquals(3, runOrder.size)
+  }
+
+  @Test
+  fun liteRtPackStoreParsesTagsCsvAndValidatesSizes() {
+    val root = tempFolder.newFolder("models")
+    val packDir = File(root, "haruka-tagger-int8").apply { mkdirs() }
+    val modelFile = File(packDir, "model.tflite").apply { writeBytes(ByteArray(128) { 7 }) }
+    val tagsCsv = File(packDir, "tags.csv").apply {
+      writeText(
+        """
+        index,name,category
+        0,1girl,0
+        1,wlop,1
+        2,vocaloid,3
+        3,hatsune_miku,4
+        4,rating_s,9
+        5,"foo,_bar",0
+        """.trimIndent() + "\n",
+      )
+    }
+    File(packDir, "manifest.json").writeText(
+      """
+      {
+        "schemaVersion": 1,
+        "modelId": "haruka-tagger-int8",
+        "displayName": "Haruka Tagger (INT8)",
+        "shortName": "Haruka INT8",
+        "inputSizePx": 448,
+        "tagCount": 6,
+        "files": {
+          "model": { "name": "model.tflite", "sha256": "", "bytes": ${modelFile.length()} },
+          "tags": { "name": "tags.csv", "sha256": "", "bytes": ${tagsCsv.length()} }
+        }
+      }
+      """.trimIndent(),
+    )
+
+    val store = LiteRtModelPackStore(listOf(root))
+    val scanned = store.scanInstalled()
+    assertEquals(1, scanned.size)
+    assertEquals("haruka-tagger-int8", scanned.first().modelId)
+
+    val vocab = parseTagsCsv(tagsCsv, expectedCount = 6)
+    assertEquals(6, vocab.size)
+    assertEquals("1girl", vocab.names[0])
+    assertEquals(TagNamespace.GENERAL, vocab.namespaces[0])
+    assertEquals(TagNamespace.ARTIST, vocab.namespaces[1])
+    assertEquals(TagNamespace.COPYRIGHT, vocab.namespaces[2])
+    assertEquals(TagNamespace.CHARACTER, vocab.namespaces[3])
+    assertEquals(TagNamespace.META, vocab.namespaces[4])
+    assertEquals("foo,_bar", vocab.names[5])
+
+    val extracted = extractTopPredictions(
+      probabilities = floatArrayOf(0.95f, 0.42f, Float.NaN, 0.88f, 0.10f, 0.50f),
+      vocabulary = vocab,
+      minConfidence = 0.25f,
+      maxResults = 3,
+    )
+    assertEquals(listOf("1girl", "hatsune_miku", "foo,_bar"), extracted.map { it.rawName })
+
+    // Truncated file fails byte-size validation
+    modelFile.writeBytes(ByteArray(16))
+    assertEquals(0, store.scanInstalled().size)
+  }
+
+  @Test
+  fun letterboxAndRgbConversionMatchHarukaContract() {
+    val landscape = computeLetterboxPlacement(1920, 1080, 448)
+    assertEquals(448, landscape.scaledWidth)
+    assertEquals(252, landscape.scaledHeight)
+    assertEquals(0, landscape.padLeft)
+    assertEquals(98, landscape.padTop)
+
+    val portrait = computeLetterboxPlacement(1000, 2000, 448)
+    assertEquals(224, portrait.scaledWidth)
+    assertEquals(448, portrait.scaledHeight)
+    assertEquals(112, portrait.padLeft)
+    assertEquals(0, portrait.padTop)
+
+    // White pixel + pure red pixel
+    val pixels = intArrayOf(0xFFFFFFFF.toInt(), 0xFFFF0000.toInt())
+    val rgb = FloatArray(6)
+    argbPixelsToNhwcFloat(pixels, rgb, bgr = false, normalize01 = true)
+    assertEquals(1f, rgb[0], 1e-5f)
+    assertEquals(1f, rgb[1], 1e-5f)
+    assertEquals(1f, rgb[2], 1e-5f)
+    assertEquals(1f, rgb[3], 1e-5f)
+    assertEquals(0f, rgb[4], 1e-5f)
+    assertEquals(0f, rgb[5], 1e-5f)
   }
 }

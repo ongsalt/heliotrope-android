@@ -68,6 +68,7 @@ fun SettingsScreen(
   val revision by repository.revision.collectAsState()
   val sharePostSaveAction by appPreferences.sharePostSaveAction.collectAsState()
   val autoTagSettings by autoTagManager.preferences.settings.collectAsState()
+  val autoTagCatalog by autoTagManager.catalog.collectAsState()
   var stats by remember { mutableStateOf<VaultStats?>(null) }
 
   LaunchedEffect(revision) {
@@ -136,7 +137,7 @@ fun SettingsScreen(
 
       // Auto-Tagging & Models
       SettingsSection(title = "Auto-Tagging") {
-        val activeModel = autoTagManager.modelInfoFor(autoTagSettings.activeModelId)
+        val activeModel = autoTagCatalog.firstOrNull { it.id == autoTagSettings.activeModelId }
         val autoTagSubtitle = if (activeModel != null) {
           "${activeModel.displayName} · ${autoTagSettings.mode.label}"
         } else {

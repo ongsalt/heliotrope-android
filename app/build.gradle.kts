@@ -52,6 +52,9 @@ android {
     targetSdk = 37
     versionCode = resolvedVersionCode
     versionName = resolvedVersionName
+    ndk {
+      abiFilters += "arm64-v8a"
+    }
   }
 
   signingConfigs {
@@ -109,6 +112,9 @@ android {
   }
 
   packaging {
+    jniLibs {
+      useLegacyPackaging = true
+    }
     resources {
       excludes += "/META-INF/{AL2.0,LGPL2.1}"
     }
@@ -145,6 +151,10 @@ dependencies {
 
   // Serialization
   implementation(libs.kotlinx.serialization.json)
+
+  // On-device ML inference (LiteRT GPU + XNNPACK CPU)
+  implementation(libs.litert)
+  implementation(libs.litert.gpu)
 
   // Local tests
   testImplementation(libs.junit)

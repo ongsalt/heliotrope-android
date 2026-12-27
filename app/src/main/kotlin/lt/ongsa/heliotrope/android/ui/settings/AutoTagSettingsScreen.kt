@@ -24,7 +24,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -48,6 +50,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,6 +58,9 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import lt.ongsa.heliotrope.android.data.autotag.AutoTagManager
 import lt.ongsa.heliotrope.android.data.autotag.AutoTagMode
 import lt.ongsa.heliotrope.android.data.autotag.PredictionCacheStats
@@ -70,9 +76,17 @@ fun AutoTagSettingsScreen(
   val prefs = autoTagManager.preferences
   val settings by prefs.settings.collectAsState()
   val diagnostics by prefs.diagnostics.collectAsState()
+  val catalog by autoTagManager.catalog.collectAsState()
+  val installedPacks by autoTagManager.installedPacks.collectAsState()
+  val scope = rememberCoroutineScope()
   var cacheStats by remember { mutableStateOf<PredictionCacheStats?>(null) }
   var blockInput by remember { mutableStateOf("") }
   var clearedNotice by remember { mutableStateOf<String?>(null) }
+  var scanNotice by remember { mutableStateOf<String?>(null) }
+
+  LaunchedEffect(Unit) {
+    withContext(Dispatchers.IO) { autoTagManager.refreshInstalledPacks() }
+  }
 
   LaunchedEffect(diagnostics) {
     cacheStats = autoTagManager.predictionCache.stats()
@@ -121,23 +135,80 @@ fun AutoTagSettingsScreen(
           subtitle = "No automatic tag suggestions",
           selected = settings.activeModelId == null,
           enabled = true,
-          onSelect = { prefs.setActiveModelId(null) },
+          onSelect = { autoTagManager.selectActiveModel(null) },
         )
 
-        autoTagManager.catalog.forEach { model ->
+        catalog.forEach { model ->
           HorizontalDivider(
             modifier = Modifier.padding(start = 52.dp),
             color = MaterialTheme.colorScheme.outline.copy(alpha = 0.22f),
           )
           val installed = autoTagManager.isModelInstalled(model.id)
+          val isLocalPack = model.id in installedPacks
           ModelRadioRow(
             title = model.displayName,
             subtitle = "${model.sizeLabel} · ${model.description}",
             selected = settings.activeModelId == model.id,
             enabled = installed,
-            onSelect = { if (installed) prefs.setActiveModelId(model.id) },
+            onSelect = { if (installed) autoTagManager.selectActiveModel(model.id) },
+            onDelete = if (isLocalPack) {
+              {
+                scope.launch {
+                  withContext(Dispatchers.IO) { autoTagManager.deleteInstalledPack(model.id) }
+                  scanNotice = "Removed ${model.shortName}."
+                }
+              }
+            } else {
+              null
+            },
           )
         }
+
+        HorizontalDivider(
+          color = MaterialTheme.colorScheme.outline.copy(alpha = 0.22f),
+        )
+        Column(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+          verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          OutlinedButton(
+            onClick = {
+              scope.launch {
+                val found = withContext(Dispatchers.IO) { autoTagManager.refreshInstalledPacks() }
+                scanNotice = "Found $found local LiteRT model pack${if (found == 1) "" else "s"}."
+              }
+            },
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Rescan Local Model Packs")
+          }
+          scanNotice?.let { msg ->
+            Text(
+              text = msg,
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.primary,
+            )
+          }
+          if (installedPacks.isEmpty()) {
+            Text(
+              text = "Sideload path: ${autoTagManager.sideloadDirectoryHint}",
+              style = MaterialTheme.typography.labelSmall,
+              fontFamily = FontFamily.Monospace,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+        }
+        SectionDivider()
+        ToggleRow(
+          title = "Use GPU acceleration",
+          subtitle = "Run classifier on GPU (OpenCL FP32); disable to force CPU (XNNPACK)",
+          checked = settings.useGpu,
+          onCheckedChange = autoTagManager::setUseGpu,
+        )
       }
 
       // Behavior & thresholds
@@ -220,6 +291,13 @@ fun AutoTagSettingsScreen(
 
       // Categories & Matching
       AutoTagSection(title = "Categories & Matching") {
+        ToggleRow(
+          title = "Artist tags",
+          subtitle = "Include artist: predictions",
+          checked = settings.includeArtist,
+          onCheckedChange = prefs::setIncludeArtist,
+        )
+        SectionDivider()
         ToggleRow(
           title = "Character tags",
           subtitle = "Include character: predictions",
@@ -343,6 +421,7 @@ fun AutoTagSettingsScreen(
           verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
           diagnostics?.let { diag ->
+            DiagRow("Last Model", diag.modelId)
             DiagRow("Last Backend", diag.backend.label)
             DiagRow("Last Latency", "${diag.lastInferenceTimeMs} ms")
           }
@@ -415,6 +494,7 @@ private fun ModelRadioRow(
   selected: Boolean,
   enabled: Boolean,
   onSelect: () -> Unit,
+  onDelete: (() -> Unit)? = null,
 ) {
   Row(
     modifier = Modifier
@@ -440,6 +520,15 @@ private fun ModelRadioRow(
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
       )
+    }
+    if (onDelete != null) {
+      IconButton(onClick = onDelete) {
+        Icon(
+          imageVector = Icons.Default.DeleteOutline,
+          contentDescription = "Remove $title",
+          tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
     }
   }
 }

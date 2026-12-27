@@ -13,6 +13,11 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.Heliotrope">
 
+        <!-- Optional native GPU / Qualcomm Hexagon NPU libraries for LiteRT hardware acceleration -->
+        <uses-native-library android:name="libOpenCL.so" android:required="false" />
+        <uses-native-library android:name="libOpenCL-pixel.so" android:required="false" />
+        <uses-native-library android:name="libcdsprpc.so" android:required="false" />
+
         <activity
             android:name=".MainActivity"
             android:configChanges="uiMode|orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|fontScale|density|layoutDirection"

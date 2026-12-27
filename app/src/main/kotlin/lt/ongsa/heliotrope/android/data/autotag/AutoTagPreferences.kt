@@ -32,8 +32,10 @@ class AutoTagPreferences(context: Context) {
     return AutoTagSettings(
       activeModelId = activeModel,
       mode = mode,
+      useGpu = prefs.getBoolean(KEY_USE_GPU, true),
       suggestThreshold = suggestThresh,
       autoAcceptThreshold = autoAcceptThresh,
+      includeArtist = prefs.getBoolean(KEY_INCLUDE_ARTIST, true),
       includeCharacter = prefs.getBoolean(KEY_INCLUDE_CHARACTER, true),
       includeCopyright = prefs.getBoolean(KEY_INCLUDE_COPYRIGHT, true),
       includeGeneral = prefs.getBoolean(KEY_INCLUDE_GENERAL, true),
@@ -50,8 +52,10 @@ class AutoTagPreferences(context: Context) {
     prefs.edit()
       .putString(KEY_ACTIVE_MODEL, next.activeModelId)
       .putString(KEY_MODE, next.mode.key)
+      .putBoolean(KEY_USE_GPU, next.useGpu)
       .putFloat(KEY_SUGGEST_THRESHOLD, next.suggestThreshold)
       .putFloat(KEY_AUTO_ACCEPT_THRESHOLD, next.autoAcceptThreshold)
+      .putBoolean(KEY_INCLUDE_ARTIST, next.includeArtist)
       .putBoolean(KEY_INCLUDE_CHARACTER, next.includeCharacter)
       .putBoolean(KEY_INCLUDE_COPYRIGHT, next.includeCopyright)
       .putBoolean(KEY_INCLUDE_GENERAL, next.includeGeneral)
@@ -65,6 +69,8 @@ class AutoTagPreferences(context: Context) {
   fun setActiveModelId(modelId: String?) = update { it.copy(activeModelId = modelId) }
 
   fun setMode(mode: AutoTagMode) = update { it.copy(mode = mode) }
+
+  fun setUseGpu(enabled: Boolean) = update { it.copy(useGpu = enabled) }
 
   fun setSuggestThreshold(value: Float) = update {
     val clamped = value.coerceIn(0.20f, 0.95f)
@@ -82,6 +88,7 @@ class AutoTagPreferences(context: Context) {
     )
   }
 
+  fun setIncludeArtist(enabled: Boolean) = update { it.copy(includeArtist = enabled) }
   fun setIncludeCharacter(enabled: Boolean) = update { it.copy(includeCharacter = enabled) }
   fun setIncludeCopyright(enabled: Boolean) = update { it.copy(includeCopyright = enabled) }
   fun setIncludeGeneral(enabled: Boolean) = update { it.copy(includeGeneral = enabled) }
@@ -110,8 +117,10 @@ class AutoTagPreferences(context: Context) {
   private companion object {
     const val KEY_ACTIVE_MODEL = "active_model_id"
     const val KEY_MODE = "mode"
+    const val KEY_USE_GPU = "use_gpu"
     const val KEY_SUGGEST_THRESHOLD = "suggest_threshold"
     const val KEY_AUTO_ACCEPT_THRESHOLD = "auto_accept_threshold"
+    const val KEY_INCLUDE_ARTIST = "include_artist"
     const val KEY_INCLUDE_CHARACTER = "include_character"
     const val KEY_INCLUDE_COPYRIGHT = "include_copyright"
     const val KEY_INCLUDE_GENERAL = "include_general"

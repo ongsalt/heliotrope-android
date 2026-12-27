@@ -23,3 +23,7 @@ keystore.properties
 *.jks
 *.p12
 *.keystore
+
+# Local auto-tagger model bundles
+/models/
+*.tflite
