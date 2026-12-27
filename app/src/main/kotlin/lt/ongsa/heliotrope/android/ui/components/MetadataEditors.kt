@@ -42,11 +42,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -74,6 +78,14 @@ fun TagEditorSection(
   val imeBottomPx = WindowInsets.ime.getBottom(density)
   val statusBarTopPx = WindowInsets.statusBars.getTop(density)
   val gapPx = with(density) { 4.dp.roundToPx() }
+  val focusRequester = remember { FocusRequester() }
+
+  var fieldValue by remember {
+    mutableStateOf(TextFieldValue(text = inputText, selection = TextRange(inputText.length)))
+  }
+  if (fieldValue.text != inputText) {
+    fieldValue = TextFieldValue(text = inputText, selection = TextRange(inputText.length))
+  }
 
   var fieldSize by remember { mutableStateOf(IntSize.Zero) }
   var fieldTopInWindow by remember { mutableStateOf(0) }
@@ -109,7 +121,9 @@ fun TagEditorSection(
             val base = inputText.trimEnd()
             val prefix = "${ns.key}:"
             val updated = if (base.isEmpty()) prefix else "$base $prefix"
+            fieldValue = TextFieldValue(text = updated, selection = TextRange(updated.length))
             onInputChange(updated)
+            focusRequester.requestFocus()
           },
         ) {
           Text(
@@ -127,10 +141,14 @@ fun TagEditorSection(
 
     Box(modifier = Modifier.fillMaxWidth()) {
       OutlinedTextField(
-        value = inputText,
-        onValueChange = onInputChange,
+        value = fieldValue,
+        onValueChange = { next ->
+          fieldValue = next
+          onInputChange(next.text)
+        },
         modifier = Modifier
           .fillMaxWidth()
+          .focusRequester(focusRequester)
           .onGloballyPositioned { coords ->
             fieldSize = coords.size
             val bounds = coords.boundsInWindow()
