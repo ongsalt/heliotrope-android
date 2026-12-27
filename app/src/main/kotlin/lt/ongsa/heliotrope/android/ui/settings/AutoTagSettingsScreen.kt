@@ -23,7 +23,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -33,7 +32,6 @@ import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -49,7 +47,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -74,6 +71,8 @@ import lt.ongsa.heliotrope.android.data.autotag.AutoTagMode
 import lt.ongsa.heliotrope.android.data.autotag.ModelPackImportProgress
 import lt.ongsa.heliotrope.android.data.autotag.PredictionCacheStats
 import lt.ongsa.heliotrope.android.ui.components.ConfidenceSlider
+import lt.ongsa.heliotrope.android.ui.components.HeliotropeTopAppBar
+import lt.ongsa.heliotrope.android.ui.components.SettingsInfoRow
 import lt.ongsa.heliotrope.android.ui.components.SettingsSection
 import lt.ongsa.heliotrope.android.ui.components.SettingsSectionDivider
 import lt.ongsa.heliotrope.android.ui.components.formatByteSize
@@ -171,26 +170,11 @@ fun AutoTagSettingsScreen(
   Scaffold(
     modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
     topBar = {
-      Column {
-        TopAppBar(
-          scrollBehavior = scrollBehavior,
-          colors = TopAppBarDefaults.topAppBarColors(
-            containerColor = MaterialTheme.colorScheme.background,
-            scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-          ),
-          navigationIcon = {
-            IconButton(onClick = onBack) {
-              Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-            }
-          },
-          title = { Text("Classifier Models") },
-        )
-        HorizontalDivider(
-          color = MaterialTheme.colorScheme.outline.copy(
-            alpha = 0.24f * scrollBehavior.state.overlappedFraction,
-          ),
-        )
-      }
+      HeliotropeTopAppBar(
+        title = { Text("Classifier Models") },
+        scrollBehavior = scrollBehavior,
+        onBack = onBack,
+      )
     },
   ) { innerPadding ->
     Column(
@@ -218,10 +202,7 @@ fun AutoTagSettingsScreen(
         )
 
         catalog.forEach { model ->
-          HorizontalDivider(
-            modifier = Modifier.padding(start = 52.dp),
-            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.22f),
-          )
+          SettingsSectionDivider(startIndent = 52.dp)
           val installed = autoTagManager.isModelInstalled(model.id)
           val isLocalPack = model.id in installedPacks
           ModelRadioRow(
@@ -243,9 +224,7 @@ fun AutoTagSettingsScreen(
           )
         }
 
-        HorizontalDivider(
-          color = MaterialTheme.colorScheme.outline.copy(alpha = 0.22f),
-        )
+        SettingsSectionDivider(startIndent = 0.dp)
         Column(
           modifier = Modifier
             .fillMaxWidth()
@@ -573,12 +552,12 @@ fun AutoTagSettingsScreen(
           verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
           diagnostics?.let { diag ->
-            DiagRow("Last Model", diag.modelId)
-            DiagRow("Last Backend", diag.backend.label)
-            DiagRow("Last Latency", "${diag.lastInferenceTimeMs} ms")
+            SettingsInfoRow("Last Model", diag.modelId)
+            SettingsInfoRow("Last Backend", diag.backend.label)
+            SettingsInfoRow("Last Latency", "${diag.lastInferenceTimeMs} ms")
           }
           cacheStats?.let { cs ->
-            DiagRow("Prediction Cache", "${cs.fileCount} files · ${formatByteSize(cs.totalBytes)}")
+            SettingsInfoRow("Prediction Cache", "${cs.fileCount} files · ${formatByteSize(cs.totalBytes)}")
           }
           clearedNotice?.let { msg ->
             Text(
@@ -677,24 +656,5 @@ private fun ToggleRow(
     }
     Spacer(Modifier.width(12.dp))
     Switch(checked = checked, onCheckedChange = onCheckedChange)
-  }
-}
-
-@Composable
-private fun DiagRow(label: String, value: String) {
-  Row(
-    modifier = Modifier.fillMaxWidth(),
-    horizontalArrangement = Arrangement.SpaceBetween,
-  ) {
-    Text(
-      text = label,
-      style = MaterialTheme.typography.bodySmall,
-      color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
-    Text(
-      text = value,
-      style = MaterialTheme.typography.bodySmall,
-      fontFamily = FontFamily.Monospace,
-    )
   }
 }

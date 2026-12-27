@@ -48,12 +48,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
@@ -79,6 +73,7 @@ import lt.ongsa.heliotrope.android.domain.util.parseTagInputs
 import lt.ongsa.heliotrope.android.ui.components.AutoTagSuggestionChip
 import lt.ongsa.heliotrope.android.ui.components.ConfidenceSlider
 import lt.ongsa.heliotrope.android.ui.components.TagEditorSection
+import lt.ongsa.heliotrope.android.ui.components.dashedPillBorder
 import lt.ongsa.heliotrope.android.ui.theme.tagAccentColor
 import lt.ongsa.heliotrope.android.ui.theme.tagContainerColor
 
@@ -660,28 +655,7 @@ fun BatchAutoTagDialog(
                   val borderWidth = 0.75.dp
                   val useDashed = !inVault && !isExcluded
                   val dashedMod = if (useDashed) {
-                    Modifier.drawWithContent {
-                      drawContent()
-                      val strokePx = borderWidth.toPx()
-                      val halfStroke = strokePx / 2f
-                      val radius = (size.height - strokePx).coerceAtLeast(0f) / 2f
-                      drawRoundRect(
-                        color = borderColor,
-                        topLeft = Offset(halfStroke, halfStroke),
-                        size = Size(
-                          (size.width - strokePx).coerceAtLeast(0f),
-                          (size.height - strokePx).coerceAtLeast(0f),
-                        ),
-                        cornerRadius = CornerRadius(radius, radius),
-                        style = Stroke(
-                          width = strokePx,
-                          pathEffect = PathEffect.dashPathEffect(
-                            floatArrayOf(4.dp.toPx(), 3.dp.toPx()),
-                            0f,
-                          ),
-                        ),
-                      )
-                    }
+                    Modifier.dashedPillBorder(color = borderColor, strokeWidth = borderWidth)
                   } else {
                     Modifier
                   }

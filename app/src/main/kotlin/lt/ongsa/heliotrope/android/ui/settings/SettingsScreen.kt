@@ -14,22 +14,18 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Label
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -42,7 +38,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import lt.ongsa.heliotrope.android.data.autotag.AutoTagManager
 import lt.ongsa.heliotrope.android.data.prefs.AppPreferences
@@ -50,6 +45,8 @@ import lt.ongsa.heliotrope.android.data.prefs.SharePostSaveAction
 import lt.ongsa.heliotrope.android.data.remote.SourceExtractorRegistry
 import lt.ongsa.heliotrope.android.data.repository.VaultRepository
 import lt.ongsa.heliotrope.android.domain.model.VaultStats
+import lt.ongsa.heliotrope.android.ui.components.HeliotropeTopAppBar
+import lt.ongsa.heliotrope.android.ui.components.SettingsInfoRow
 import lt.ongsa.heliotrope.android.ui.components.SettingsSection
 import lt.ongsa.heliotrope.android.ui.components.SettingsSectionDivider
 import lt.ongsa.heliotrope.android.ui.components.formatByteSize
@@ -81,26 +78,11 @@ fun SettingsScreen(
   Scaffold(
     modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
     topBar = {
-      Column {
-        TopAppBar(
-          scrollBehavior = scrollBehavior,
-          colors = TopAppBarDefaults.topAppBarColors(
-            containerColor = MaterialTheme.colorScheme.background,
-            scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-          ),
-          navigationIcon = {
-            IconButton(onClick = onBack) {
-              Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-            }
-          },
-          title = { Text("Settings") },
-        )
-        HorizontalDivider(
-          color = MaterialTheme.colorScheme.outline.copy(
-            alpha = 0.24f * scrollBehavior.state.overlappedFraction,
-          ),
-        )
-      }
+      HeliotropeTopAppBar(
+        title = { Text("Settings") },
+        scrollBehavior = scrollBehavior,
+        onBack = onBack,
+      )
     },
   ) { innerPadding ->
     Column(
@@ -206,9 +188,9 @@ fun SettingsScreen(
               .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
           ) {
-            InfoRow("Device ID", s.deviceId)
-            InfoRow("Applied Op-Log Events", s.opCount.toString())
-            InfoRow(
+            SettingsInfoRow("Device ID", s.deviceId)
+            SettingsInfoRow("Applied Op-Log Events", s.opCount.toString())
+            SettingsInfoRow(
               "Remote Extractors",
               sourceExtractors.extractors.joinToString(", ") { it.displayName },
             )
@@ -260,26 +242,6 @@ private fun SettingsNavRow(
       contentDescription = null,
       tint = MaterialTheme.colorScheme.onSurfaceVariant,
       modifier = Modifier.size(20.dp),
-    )
-  }
-}
-
-@Composable
-private fun InfoRow(label: String, value: String) {
-  Row(
-    modifier = Modifier.fillMaxWidth(),
-    horizontalArrangement = Arrangement.SpaceBetween,
-  ) {
-    Text(
-      text = label,
-      style = MaterialTheme.typography.bodySmall,
-      color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
-    Spacer(Modifier.width(12.dp))
-    Text(
-      text = value,
-      style = MaterialTheme.typography.bodySmall,
-      fontFamily = FontFamily.Monospace,
     )
   }
 }

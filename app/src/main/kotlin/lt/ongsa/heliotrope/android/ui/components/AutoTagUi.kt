@@ -60,12 +60,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
@@ -141,14 +135,14 @@ fun AutoTagSuggestionsTray(
               )
             }
             Spacer(Modifier.width(8.dp))
-            Column(modifier = Modifier.weight(1f)) {
-              Text("Auto-tag", style = MaterialTheme.typography.labelMedium)
-              Text(
-                text = "No classifier model active · Tap to set up",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-              )
-            }
+            Text(
+              text = "No classifier active · Tap to set up",
+              style = MaterialTheme.typography.labelMedium,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+              modifier = Modifier.weight(1f),
+            )
             if (onOpenSetup != null) {
               Icon(
                 imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
@@ -178,19 +172,18 @@ fun AutoTagSuggestionsTray(
               )
             }
             Spacer(Modifier.width(8.dp))
-            Column(modifier = Modifier.weight(1f)) {
-              Text(
-                text = modelShortName ?: "Auto-tag",
-                style = MaterialTheme.typography.labelMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
-              Text(
-                text = "Tap to suggest tags",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-              )
-            }
+            Text(
+              text = if (modelShortName != null) {
+                "Tap to suggest tags · $modelShortName"
+              } else {
+                "Tap to suggest tags"
+              },
+              style = MaterialTheme.typography.labelMedium,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+              modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(8.dp))
             Text(
               text = "Suggest",
               style = MaterialTheme.typography.labelMedium,
@@ -549,28 +542,7 @@ fun AutoTagSuggestionChip(
   val borderColor = if (inVault) accent.copy(alpha = 0.65f) else accent.copy(alpha = 0.5f)
   val borderWidth = 0.75.dp
   val dashedBorderModifier = if (!inVault) {
-    Modifier.drawWithContent {
-      drawContent()
-      val strokePx = borderWidth.toPx()
-      val halfStroke = strokePx / 2f
-      val radius = (size.height - strokePx).coerceAtLeast(0f) / 2f
-      drawRoundRect(
-        color = borderColor,
-        topLeft = Offset(halfStroke, halfStroke),
-        size = Size(
-          (size.width - strokePx).coerceAtLeast(0f),
-          (size.height - strokePx).coerceAtLeast(0f),
-        ),
-        cornerRadius = CornerRadius(radius, radius),
-        style = Stroke(
-          width = strokePx,
-          pathEffect = PathEffect.dashPathEffect(
-            floatArrayOf(4.dp.toPx(), 3.dp.toPx()),
-            0f,
-          ),
-        ),
-      )
-    }
+    Modifier.dashedPillBorder(color = borderColor, strokeWidth = borderWidth)
   } else {
     Modifier
   }

@@ -24,7 +24,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.FolderOpen
@@ -50,7 +49,6 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -93,6 +91,7 @@ import lt.ongsa.heliotrope.android.domain.util.parseTagInputs
 import lt.ongsa.heliotrope.android.domain.util.parseTweetRef
 import lt.ongsa.heliotrope.android.domain.util.suggestArtistTagFromUrl
 import lt.ongsa.heliotrope.android.ui.components.AutoTagSuggestionsTray
+import lt.ongsa.heliotrope.android.ui.components.HeliotropeTopAppBar
 import lt.ongsa.heliotrope.android.ui.components.SourcesEditorSection
 import lt.ongsa.heliotrope.android.ui.detail.FullscreenZoomableImage
 
@@ -711,64 +710,49 @@ fun ImportScreen(
     Scaffold(
       modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
       topBar = {
-        Column {
-          TopAppBar(
-            scrollBehavior = scrollBehavior,
-            colors = TopAppBarDefaults.topAppBarColors(
-              containerColor = MaterialTheme.colorScheme.background,
-              scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-            ),
-            navigationIcon = {
-              IconButton(onClick = ::requestExit) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-              }
-            },
-            title = {
-              Text(
-                text = when {
-                  session.items.size >= 2 -> "Import (${session.selectedCount}/${session.items.size})"
-                  session.items.size == 1 -> "Import"
-                  else -> "Import to Vault"
-                },
-              )
-            },
-            actions = {
-              if (session.items.isNotEmpty()) {
-                Box {
-                  IconButton(onClick = { showAddMenu = true }) {
-                    Icon(Icons.Default.Add, contentDescription = "Add more images")
-                  }
-                  DropdownMenu(
-                    expanded = showAddMenu,
-                    onDismissRequest = { showAddMenu = false },
-                  ) {
-                    DropdownMenuItem(
-                      text = { Text("Add from Photos") },
-                      leadingIcon = { Icon(Icons.Default.PhotoLibrary, contentDescription = null) },
-                      onClick = {
-                        showAddMenu = false
-                        launchPhotoPicker()
-                      },
-                    )
-                    DropdownMenuItem(
-                      text = { Text("Add Raw Files") },
-                      leadingIcon = { Icon(Icons.Default.FolderOpen, contentDescription = null) },
-                      onClick = {
-                        showAddMenu = false
-                        launchRawFilePicker()
-                      },
-                    )
-                  }
+        HeliotropeTopAppBar(
+          scrollBehavior = scrollBehavior,
+          onBack = ::requestExit,
+          title = {
+            Text(
+              text = when {
+                session.items.size >= 2 -> "Import (${session.selectedCount}/${session.items.size})"
+                session.items.size == 1 -> "Import"
+                else -> "Import to Vault"
+              },
+            )
+          },
+          actions = {
+            if (session.items.isNotEmpty()) {
+              Box {
+                IconButton(onClick = { showAddMenu = true }) {
+                  Icon(Icons.Default.Add, contentDescription = "Add more images")
+                }
+                DropdownMenu(
+                  expanded = showAddMenu,
+                  onDismissRequest = { showAddMenu = false },
+                ) {
+                  DropdownMenuItem(
+                    text = { Text("Add from Photos") },
+                    leadingIcon = { Icon(Icons.Default.PhotoLibrary, contentDescription = null) },
+                    onClick = {
+                      showAddMenu = false
+                      launchPhotoPicker()
+                    },
+                  )
+                  DropdownMenuItem(
+                    text = { Text("Add Raw Files") },
+                    leadingIcon = { Icon(Icons.Default.FolderOpen, contentDescription = null) },
+                    onClick = {
+                      showAddMenu = false
+                      launchRawFilePicker()
+                    },
+                  )
                 }
               }
-            },
-          )
-          HorizontalDivider(
-            color = MaterialTheme.colorScheme.outline.copy(
-              alpha = 0.24f * scrollBehavior.state.overlappedFraction,
-            ),
-          )
-        }
+            }
+          },
+        )
       },
       bottomBar = {
         if (session.items.isNotEmpty()) {

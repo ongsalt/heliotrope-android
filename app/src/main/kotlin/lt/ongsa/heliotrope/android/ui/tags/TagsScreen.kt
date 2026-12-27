@@ -19,7 +19,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
@@ -33,7 +32,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -53,6 +51,7 @@ import lt.ongsa.heliotrope.android.data.repository.VaultRepository
 import lt.ongsa.heliotrope.android.domain.model.TagEntity
 import lt.ongsa.heliotrope.android.domain.model.TagNamespace
 import lt.ongsa.heliotrope.android.domain.model.TagWithCount
+import lt.ongsa.heliotrope.android.ui.components.HeliotropeTopAppBar
 import lt.ongsa.heliotrope.android.ui.theme.tagAccentColor
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -95,36 +94,21 @@ fun TagsScreen(
   Scaffold(
     modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
     topBar = {
-      Column {
-        TopAppBar(
-          scrollBehavior = scrollBehavior,
-          colors = TopAppBarDefaults.topAppBarColors(
-            containerColor = MaterialTheme.colorScheme.background,
-            scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-          ),
-          navigationIcon = {
-            IconButton(onClick = onBack) {
-              Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-            }
-          },
-          title = { Text("Tags (${tags.size})") },
-          actions = {
-            IconButton(
-              onClick = {
-                editingTag = null
-                showEditor = true
-              },
-            ) {
-              Icon(Icons.Default.Add, contentDescription = "Create tag")
-            }
-          },
-        )
-        HorizontalDivider(
-          color = MaterialTheme.colorScheme.outline.copy(
-            alpha = 0.24f * scrollBehavior.state.overlappedFraction,
-          ),
-        )
-      }
+      HeliotropeTopAppBar(
+        title = { Text("Tags (${tags.size})") },
+        scrollBehavior = scrollBehavior,
+        onBack = onBack,
+        actions = {
+          IconButton(
+            onClick = {
+              editingTag = null
+              showEditor = true
+            },
+          ) {
+            Icon(Icons.Default.Add, contentDescription = "Create tag")
+          }
+        },
+      )
     },
   ) { innerPadding ->
     Column(

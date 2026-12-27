@@ -16,13 +16,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.OpenInBrowser
-import androidx.compose.material.icons.filled.Save
-import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -200,8 +197,6 @@ fun PostMetadataEditForm(
   onRemoveSource: (String) -> Unit,
   onNoteChange: (String) -> Unit,
   onOpenAutoTagSettings: (() -> Unit)? = null,
-  onCancel: () -> Unit,
-  onSave: () -> Unit,
 ) {
   TagEditorSection(
     tags = tags,
@@ -346,23 +341,6 @@ fun PostMetadataEditForm(
       minLines = 2,
       maxLines = 6,
     )
-  }
-
-  Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-    OutlinedButton(
-      onClick = onCancel,
-      modifier = Modifier.weight(1f),
-    ) {
-      Text("Cancel")
-    }
-    Button(
-      onClick = onSave,
-      modifier = Modifier.weight(1f),
-    ) {
-      Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
-      Spacer(Modifier.width(6.dp))
-      Text("Save")
-    }
   }
 }
 

@@ -74,6 +74,42 @@ fun TagEditorSection(
   onRemoveTag: (TagEntity) -> Unit,
   modifier: Modifier = Modifier,
 ) {
+  TagInputEditorSection(
+    title = "Tags",
+    inputText = inputText,
+    suggestions = suggestions,
+    onInputChange = onInputChange,
+    onCommitInput = onCommitInput,
+    onSelectSuggestion = onSelectSuggestion,
+    modifier = modifier,
+    chips = if (tags.isNotEmpty()) {
+      {
+        FlowRow(
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          tags.sorted().forEach { tag ->
+            BooruTagChip(tag = tag, onRemove = { onRemoveTag(tag) })
+          }
+        }
+      }
+    } else {
+      null
+    },
+  )
+}
+
+@Composable
+fun TagInputEditorSection(
+  title: String,
+  inputText: String,
+  suggestions: List<TagWithCount>,
+  onInputChange: (String) -> Unit,
+  onCommitInput: () -> Unit,
+  onSelectSuggestion: (TagEntity) -> Unit,
+  modifier: Modifier = Modifier,
+  chips: (@Composable () -> Unit)? = null,
+) {
   val density = LocalDensity.current
   val imeBottomPx = WindowInsets.ime.getBottom(density)
   val statusBarTopPx = WindowInsets.statusBars.getTop(density)
@@ -94,7 +130,7 @@ fun TagEditorSection(
 
   Column(modifier = modifier.fillMaxWidth()) {
     Text(
-      text = "Tags",
+      text = title,
       style = MaterialTheme.typography.titleSmall,
       color = MaterialTheme.colorScheme.onSurface,
     )
@@ -207,16 +243,9 @@ fun TagEditorSection(
       }
     }
 
-    if (tags.isNotEmpty()) {
+    if (chips != null) {
       Spacer(Modifier.height(10.dp))
-      FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-      ) {
-        tags.sorted().forEach { tag ->
-          BooruTagChip(tag = tag, onRemove = { onRemoveTag(tag) })
-        }
-      }
+      chips()
     }
   }
 }

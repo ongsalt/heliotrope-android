@@ -27,7 +27,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.LabelOff
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -52,7 +51,6 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -83,6 +81,7 @@ import lt.ongsa.heliotrope.android.domain.model.SearchQuery
 import lt.ongsa.heliotrope.android.domain.model.SortOrder
 import lt.ongsa.heliotrope.android.domain.model.TagWithCount
 import lt.ongsa.heliotrope.android.domain.util.parseTagInputs
+import lt.ongsa.heliotrope.android.ui.components.HeliotropeTopAppBar
 import lt.ongsa.heliotrope.android.ui.components.SearchFilterChip
 import lt.ongsa.heliotrope.android.ui.components.TagSuggestionsDropdown
 
@@ -334,20 +333,9 @@ fun GalleryScreen(
           },
         )
       } else {
-        Column {
-          TopAppBar(
-            scrollBehavior = scrollBehavior,
-            colors = TopAppBarDefaults.topAppBarColors(
-              containerColor = MaterialTheme.colorScheme.background,
-              scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-            ),
-          navigationIcon = {
-            if (onBack != null) {
-              IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-              }
-            }
-          },
+        HeliotropeTopAppBar(
+          scrollBehavior = scrollBehavior,
+          onBack = onBack,
           title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
               Text(
@@ -396,13 +384,7 @@ fun GalleryScreen(
               Icon(Icons.Default.Settings, contentDescription = "Settings")
             }
           },
-          )
-          HorizontalDivider(
-            color = MaterialTheme.colorScheme.outline.copy(
-              alpha = 0.24f * scrollBehavior.state.overlappedFraction,
-            ),
-          )
-        }
+        )
       }
     },
     floatingActionButton = {

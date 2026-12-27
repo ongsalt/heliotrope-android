@@ -14,6 +14,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -28,9 +29,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -172,12 +174,74 @@ fun PostDetailPagerScreen(
   // SQLite reads between the TopAppBar actions and individual pager pages.
   val detailCache = remember(revision) { HashMap<String, PostDetail>() }
 
+  var editBaseline by remember { mutableStateOf<PostDetail?>(null) }
+  var showDiscardEditDialog by remember { mutableStateOf(false) }
   var editTags by remember { mutableStateOf<List<TagEntity>>(emptyList()) }
   var editTagInput by remember { mutableStateOf("") }
   var editTagSuggestions by remember { mutableStateOf<List<TagWithCount>>(emptyList()) }
   var editSources by remember { mutableStateOf<List<String>>(emptyList()) }
   var editSourceInput by remember { mutableStateOf("") }
   var editNote by remember { mutableStateOf("") }
+
+  val hasUnsavedEditChanges = remember(
+    editBaseline,
+    editTags,
+    editTagInput,
+    editSources,
+    editSourceInput,
+    editNote,
+  ) {
+    val baseline = editBaseline ?: return@remember false
+    editTags.map { it.id }.toSet() != baseline.tags.map { it.id }.toSet() ||
+      editTagInput.isNotBlank() ||
+      editSources != baseline.sources ||
+      normalizeUrl(editSourceInput).isNotEmpty() ||
+      editNote.trim() != baseline.note.orEmpty().trim()
+  }
+
+  fun exitEditMode() {
+    showDiscardEditDialog = false
+    editBaseline = null
+    setEditing(null)
+  }
+
+  fun requestExitEdit() {
+    if (hasUnsavedEditChanges) {
+      showDiscardEditDialog = true
+    } else {
+      exitEditMode()
+    }
+  }
+
+  fun saveCurrentEdit(detailToSave: PostDetail) {
+    val pendingTagText = editTagInput
+    val pendingSource = normalizeUrl(editSourceInput)
+    val finalSources = if (pendingSource.isNotEmpty()) {
+      (editSources + pendingSource).distinct()
+    } else {
+      editSources
+    }
+    val finalNote = editNote
+    val currentTags = editTags
+    editTagInput = ""
+    editSourceInput = ""
+    editSources = finalSources
+    showDiscardEditDialog = false
+    scope.launch {
+      val extra = parseTagInputs(pendingTagText).map { repository.resolveOrCreateTag(it) }
+      val finalTags = (currentTags + extra).distinctBy { it.id }
+      editTags = finalTags
+      repository.updatePostMetadata(
+        sha256 = detailToSave.sha256,
+        newTags = finalTags,
+        newSources = finalSources,
+        newNote = finalNote,
+      )
+      exitEditMode()
+    }
+  }
+
+  val latestRequestExitEdit by rememberUpdatedState(::requestExitEdit)
 
   // Direct references to each page's ScrollState so pull-down dismiss reads `value == 0` inside
   // pointerInput without ever reading `scrollState.value` in composition (0 recomps/frame).
@@ -366,7 +430,7 @@ fun PostDetailPagerScreen(
       }
       isExitingEditBack = false
       visitController?.cancelDrag()
-      setEditing(null)
+      latestRequestExitEdit()
     } catch (_: CancellationException) {
       isExitingEditBack = false
       visitController?.cancelDrag()
@@ -411,6 +475,38 @@ fun PostDetailPagerScreen(
       },
       dismissButton = {
         TextButton(onClick = { deleteTargetSha = null }) { Text("Cancel") }
+      },
+    )
+  }
+
+  if (showDiscardEditDialog) {
+    AlertDialog(
+      onDismissRequest = { showDiscardEditDialog = false },
+      title = { Text("Unsaved changes") },
+      text = { Text("You have unsaved edits to this post's metadata.") },
+      confirmButton = {
+        Row {
+          TextButton(onClick = { exitEditMode() }) {
+            Text("Discard", color = MaterialTheme.colorScheme.error)
+          }
+          TextButton(
+            onClick = {
+              val detail = editBaseline ?: editingSha?.let { detailCache[it] }
+              if (detail != null) {
+                saveCurrentEdit(detail)
+              } else {
+                exitEditMode()
+              }
+            },
+          ) {
+            Text("Save")
+          }
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { showDiscardEditDialog = false }) {
+          Text("Cancel")
+        }
       },
     )
   }
@@ -551,7 +647,7 @@ fun PostDetailPagerScreen(
             isExitingEditBack = false
             visitController.cancelDrag()
             if (lastRawDy > visitController.dismissThresholdPx * 0.55f || velocity.y > 1200f) {
-              setEditing(null)
+              latestRequestExitEdit()
             }
           } else {
             visitController.finishDirectDrag(
@@ -637,11 +733,12 @@ fun PostDetailPagerScreen(
             revision = revision,
             detailCache = detailCache,
             isEditing = isEditing,
+            hasUnsavedEditChanges = hasUnsavedEditChanges,
             isExitingEditBack = isExitingEditBack,
             onBackClick = {
               if (!isVisitInteractive) return@PostDetailTopBar
               if (isEditing) {
-                setEditing(null)
+                requestExitEdit()
               } else if (visitController != null) {
                 val currentSummary = posts.getOrNull(pagerState.currentPage)
                 if (currentSummary != null && visitController.activeSha != currentSummary.sha256) {
@@ -650,12 +747,6 @@ fun PostDetailPagerScreen(
                 visitController.startClosing(onClosed = onBack)
               } else {
                 onBack()
-              }
-            },
-            onFullscreenClick = {
-              if (!isVisitInteractive) return@PostDetailTopBar
-              posts.getOrNull(pagerState.currentPage)?.let { summary ->
-                mediaFileForSummary(summary)?.let { setFullscreen(summary.sha256 to it) }
               }
             },
             onShareClick = { detail ->
@@ -672,8 +763,9 @@ fun PostDetailPagerScreen(
             onToggleEditClick = { detail ->
               if (!isVisitInteractive) return@PostDetailTopBar
               if (editingSha == detail.sha256) {
-                setEditing(null)
+                saveCurrentEdit(detail)
               } else {
+                editBaseline = detail
                 editTags = detail.tags
                 editTagInput = ""
                 editTagSuggestions = emptyList()
@@ -744,24 +836,6 @@ fun PostDetailPagerScreen(
               onAddSource = { commitEditSource() },
               onRemoveSource = { s -> editSources = editSources - s },
               onNoteChange = { editNote = it },
-              onCancelEdit = { setEditing(null) },
-              onSaveEdit = { detailToSave ->
-                val pendingTagText = editTagInput
-                editTagInput = ""
-                commitEditSource()
-                scope.launch {
-                  val extra = parseTagInputs(pendingTagText).map { repository.resolveOrCreateTag(it) }
-                  val finalTags = (editTags + extra).distinctBy { it.id }
-                  editTags = finalTags
-                  repository.updatePostMetadata(
-                    sha256 = detailToSave.sha256,
-                    newTags = finalTags,
-                    newSources = editSources,
-                    newNote = editNote,
-                  )
-                  setEditing(null)
-                }
-              },
             )
           }
         }
@@ -811,9 +885,9 @@ private fun PostDetailTopBar(
   revision: Long,
   detailCache: MutableMap<String, PostDetail>,
   isEditing: Boolean,
+  hasUnsavedEditChanges: Boolean,
   isExitingEditBack: Boolean,
   onBackClick: () -> Unit,
-  onFullscreenClick: () -> Unit,
   onShareClick: (PostDetail) -> Unit,
   onToggleEditClick: (PostDetail) -> Unit,
   onDeleteClick: (PostDetail) -> Unit,
@@ -848,8 +922,29 @@ private fun PostDetailTopBar(
         containerColor = headerBg,
       ),
       navigationIcon = {
-        IconButton(onClick = onBackClick) {
-          Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+        val navButtonBg by animateColorAsState(
+          targetValue = if (isExitingEditBack) {
+            MaterialTheme.colorScheme.errorContainer
+          } else {
+            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0f)
+          },
+          label = "detailNavBtnBg",
+        )
+        IconButton(
+          onClick = onBackClick,
+          modifier = Modifier
+            .clip(CircleShape)
+            .background(navButtonBg),
+        ) {
+          Icon(
+            imageVector = if (isEditing) Icons.Default.Close else Icons.AutoMirrored.Filled.ArrowBack,
+            contentDescription = if (isEditing) "Discard changes" else "Back",
+            tint = if (isExitingEditBack) {
+              MaterialTheme.colorScheme.error
+            } else {
+              MaterialTheme.colorScheme.onSurface
+            },
+          )
         }
       },
       title = {
@@ -860,7 +955,9 @@ private fun PostDetailTopBar(
             style = MaterialTheme.typography.titleMedium,
           )
           val subtitleText = when {
+            isExitingEditBack && hasUnsavedEditChanges -> "Release to discard"
             isExitingEditBack -> "Release to exit edit"
+            isEditing && hasUnsavedEditChanges -> "Unsaved changes"
             isEditing -> "Editing"
             posts.size > 1 -> "${currentIndex + 1} / ${posts.size}"
             else -> null
@@ -882,42 +979,23 @@ private fun PostDetailTopBar(
         }
       },
       actions = {
-        if (currentSummary.extension.isNotEmpty()) {
-          IconButton(onClick = onFullscreenClick) {
-            Icon(Icons.Default.Fullscreen, contentDescription = "Fullscreen zoom")
-          }
-        }
         val detail = activeDetail
         if (detail != null) {
-          IconButton(onClick = { onShareClick(detail) }) {
-            Icon(Icons.Default.Share, contentDescription = "Share image")
+          if (!isEditing) {
+            IconButton(onClick = { onShareClick(detail) }) {
+              Icon(Icons.Default.Share, contentDescription = "Share image")
+            }
           }
-          val editButtonBg by animateColorAsState(
-            targetValue = when {
-              isExitingEditBack -> MaterialTheme.colorScheme.errorContainer
-              isEditing -> MaterialTheme.colorScheme.primaryContainer
-              else -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0f)
-            },
-            label = "detailEditBtnBg",
-          )
-          IconButton(
-            onClick = { onToggleEditClick(detail) },
-            modifier = Modifier
-              .clip(CircleShape)
-              .background(editButtonBg),
-          ) {
+          IconButton(onClick = { onToggleEditClick(detail) }) {
             Icon(
-              Icons.Default.Edit,
-              contentDescription = "Edit metadata",
-              tint = when {
-                isExitingEditBack -> MaterialTheme.colorScheme.error
-                isEditing -> MaterialTheme.colorScheme.primary
-                else -> MaterialTheme.colorScheme.onSurface
-              },
+              imageVector = if (isEditing) Icons.Default.Check else Icons.Default.Edit,
+              contentDescription = if (isEditing) "Save changes" else "Edit metadata",
             )
           }
-          IconButton(onClick = { onDeleteClick(detail) }) {
-            Icon(Icons.Default.Delete, contentDescription = "Delete post", tint = MaterialTheme.colorScheme.error)
+          if (!isEditing) {
+            IconButton(onClick = { onDeleteClick(detail) }) {
+              Icon(Icons.Default.Delete, contentDescription = "Delete post", tint = MaterialTheme.colorScheme.error)
+            }
           }
         }
       },
@@ -957,8 +1035,6 @@ private fun PostDetailPageBody(
   onAddSource: () -> Unit,
   onRemoveSource: (String) -> Unit,
   onNoteChange: (String) -> Unit,
-  onCancelEdit: () -> Unit,
-  onSaveEdit: (PostDetail) -> Unit,
 ) {
   val visitController = LocalDetailVisitController.current
   val scrollState = rememberScrollState()
@@ -1058,8 +1134,6 @@ private fun PostDetailPageBody(
             onRemoveSource = onRemoveSource,
             onNoteChange = onNoteChange,
             onOpenAutoTagSettings = onOpenAutoTagSettings,
-            onCancel = onCancelEdit,
-            onSave = { onSaveEdit(current) },
           )
         } else {
           PostMetadataView(post = current, onTagClick = onTagClick)

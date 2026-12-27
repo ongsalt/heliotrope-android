@@ -1,19 +1,27 @@
 package lt.ongsa.heliotrope.android.ui.detail
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.FullscreenExit
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -27,7 +35,11 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import java.io.File
 import lt.ongsa.heliotrope.android.ui.components.FULLSCREEN_MAX_DIMENSION_PX
 import lt.ongsa.heliotrope.android.ui.components.LocalFileImage
@@ -77,8 +89,25 @@ fun FullscreenZoomableImage(
   onExit: () -> Unit,
   sha256: String? = null,
 ) {
+  val view = LocalView.current
+  DisposableEffect(view) {
+    val window = view.context.findActivity()?.window
+    val controller = window?.let { WindowCompat.getInsetsController(it, view) }
+    val previousBehavior = controller?.systemBarsBehavior
+    controller?.systemBarsBehavior =
+      WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+    controller?.hide(WindowInsetsCompat.Type.systemBars())
+    onDispose {
+      controller?.show(WindowInsetsCompat.Type.systemBars())
+      if (previousBehavior != null) {
+        controller.systemBarsBehavior = previousBehavior
+      }
+    }
+  }
+
   var scale by remember { mutableFloatStateOf(1f) }
   var offset by remember { mutableStateOf(Offset.Zero) }
+  var showControls by remember { mutableStateOf(false) }
 
   Box(
     modifier = Modifier
@@ -93,6 +122,7 @@ fun FullscreenZoomableImage(
       }
       .pointerInput(Unit) {
         detectTapGestures(
+          onTap = { showControls = !showControls },
           onDoubleTap = {
             if (scale > 1.05f) {
               scale = 1f
@@ -121,14 +151,27 @@ fun FullscreenZoomableImage(
         ),
     )
 
-    IconButton(
-      onClick = onExit,
+    AnimatedVisibility(
+      visible = showControls,
+      enter = fadeIn(),
+      exit = fadeOut(),
       modifier = Modifier
         .align(Alignment.TopEnd)
-        .padding(top = 40.dp, end = 12.dp)
-        .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(999.dp)),
+        .displayCutoutPadding()
+        .padding(12.dp),
     ) {
-      Icon(Icons.Default.FullscreenExit, contentDescription = "Exit fullscreen", tint = Color.White)
+      IconButton(
+        onClick = onExit,
+        modifier = Modifier.background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(999.dp)),
+      ) {
+        Icon(Icons.Default.Close, contentDescription = "Exit fullscreen", tint = Color.White)
+      }
     }
   }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+  is Activity -> this
+  is ContextWrapper -> baseContext.findActivity()
+  else -> null
 }

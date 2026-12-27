@@ -16,7 +16,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.DeleteSweep
@@ -28,13 +27,11 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -47,7 +44,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import java.time.LocalDate
 import kotlinx.coroutines.launch
@@ -57,7 +53,9 @@ import lt.ongsa.heliotrope.android.data.storage.SafPortabilityBridge
 import lt.ongsa.heliotrope.android.data.storage.ThumbnailCacheStats
 import lt.ongsa.heliotrope.android.data.storage.ThumbnailStore
 import lt.ongsa.heliotrope.android.domain.model.VaultStats
+import lt.ongsa.heliotrope.android.ui.components.HeliotropeTopAppBar
 import lt.ongsa.heliotrope.android.ui.components.LocalVaultImageCache
+import lt.ongsa.heliotrope.android.ui.components.SettingsInfoRow
 import lt.ongsa.heliotrope.android.ui.components.formatByteSize
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -151,26 +149,11 @@ fun VaultSettingsScreen(
   Scaffold(
     modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
     topBar = {
-      Column {
-        TopAppBar(
-          scrollBehavior = scrollBehavior,
-          colors = TopAppBarDefaults.topAppBarColors(
-            containerColor = MaterialTheme.colorScheme.background,
-            scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-          ),
-          navigationIcon = {
-            IconButton(onClick = onBack) {
-              Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-            }
-          },
-          title = { Text("Import & Export") },
-        )
-        HorizontalDivider(
-          color = MaterialTheme.colorScheme.outline.copy(
-            alpha = 0.24f * scrollBehavior.state.overlappedFraction,
-          ),
-        )
-      }
+      HeliotropeTopAppBar(
+        title = { Text("Import & Export") },
+        scrollBehavior = scrollBehavior,
+        onBack = onBack,
+      )
     },
   ) { innerPadding ->
     Column(
@@ -199,15 +182,15 @@ fun VaultSettingsScreen(
           Text("Private Vault Status", style = MaterialTheme.typography.titleSmall)
           val s = stats
           if (s != null) {
-            StatRow("Active Posts", s.postCount.toString())
-            StatRow("Unique Tags", s.tagCount.toString())
-            StatRow("Media Storage", formatByteSize(s.totalMediaBytes))
+            SettingsInfoRow("Active Posts", s.postCount.toString())
+            SettingsInfoRow("Unique Tags", s.tagCount.toString())
+            SettingsInfoRow("Media Storage", formatByteSize(s.totalMediaBytes))
             thumbStats?.let { ts ->
-              StatRow("Thumbnail Cache", "${ts.fileCount} files · ${formatByteSize(ts.totalBytes)}")
+              SettingsInfoRow("Thumbnail Cache", "${ts.fileCount} files · ${formatByteSize(ts.totalBytes)}")
             }
-            StatRow("Applied Op-Log Events", s.opCount.toString())
-            StatRow("Device ID", s.deviceId)
-            StatRow(
+            SettingsInfoRow("Applied Op-Log Events", s.opCount.toString())
+            SettingsInfoRow("Device ID", s.deviceId)
+            SettingsInfoRow(
               "Remote Extractors",
               sourceExtractors.extractors.joinToString(", ") { it.displayName },
             )
@@ -341,25 +324,5 @@ fun VaultSettingsScreen(
 
       Spacer(Modifier.height(16.dp))
     }
-  }
-}
-
-@Composable
-private fun StatRow(label: String, value: String) {
-  Row(
-    modifier = Modifier.fillMaxWidth(),
-    horizontalArrangement = Arrangement.SpaceBetween,
-  ) {
-    Text(
-      text = label,
-      style = MaterialTheme.typography.bodySmall,
-      color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
-    Spacer(Modifier.width(12.dp))
-    Text(
-      text = value,
-      style = MaterialTheme.typography.bodySmall,
-      fontFamily = FontFamily.Monospace,
-    )
   }
 }

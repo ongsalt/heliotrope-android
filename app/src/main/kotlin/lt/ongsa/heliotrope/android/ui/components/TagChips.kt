@@ -28,6 +28,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -266,4 +273,32 @@ class AboveOrBelowFieldPositionProvider(
     val x = anchorBounds.left.coerceIn(0, (windowSize.width - popupContentSize.width).coerceAtLeast(0))
     return IntOffset(x, y)
   }
+}
+
+fun Modifier.dashedPillBorder(
+  color: Color,
+  strokeWidth: Dp = 0.75.dp,
+  dashLength: Dp = 4.dp,
+  gapLength: Dp = 3.dp,
+): Modifier = drawWithContent {
+  drawContent()
+  val strokePx = strokeWidth.toPx()
+  val halfStroke = strokePx / 2f
+  val radius = (size.height - strokePx).coerceAtLeast(0f) / 2f
+  drawRoundRect(
+    color = color,
+    topLeft = Offset(halfStroke, halfStroke),
+    size = Size(
+      (size.width - strokePx).coerceAtLeast(0f),
+      (size.height - strokePx).coerceAtLeast(0f),
+    ),
+    cornerRadius = CornerRadius(radius, radius),
+    style = Stroke(
+      width = strokePx,
+      pathEffect = PathEffect.dashPathEffect(
+        floatArrayOf(dashLength.toPx(), gapLength.toPx()),
+        0f,
+      ),
+    ),
+  )
 }
