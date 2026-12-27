@@ -63,7 +63,7 @@ fun BooruTagChip(
     ),
     shape = RoundedCornerShape(999.dp),
     color = container,
-    border = BorderStroke(1.5.dp, accent.copy(alpha = 0.7f)),
+    border = BorderStroke(0.75.dp, accent.copy(alpha = 0.55f)),
   ) {
     Row(
       modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
@@ -123,7 +123,7 @@ fun SearchFilterChip(
       Surface(
         shape = RoundedCornerShape(999.dp),
         color = container,
-        border = BorderStroke(1.5.dp, accent.copy(alpha = 0.7f)),
+        border = BorderStroke(0.75.dp, accent.copy(alpha = 0.55f)),
       ) {
         Row(
           modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),

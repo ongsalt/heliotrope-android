@@ -48,6 +48,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
@@ -631,14 +637,42 @@ fun BatchAutoTagDialog(
                     tagContainerColor(agg.suggestion.effectiveNamespace)
                   }
 
+                  val inVault = agg.suggestion.isInVault
+                  val borderColor = accent.copy(alpha = if (isExcluded) 0.35f else if (inVault) 0.65f else 0.5f)
+                  val borderWidth = 0.75.dp
+                  val useDashed = !inVault && !isExcluded
+                  val dashedMod = if (useDashed) {
+                    Modifier.drawWithContent {
+                      drawContent()
+                      val strokePx = borderWidth.toPx()
+                      val halfStroke = strokePx / 2f
+                      val radius = (size.height - strokePx).coerceAtLeast(0f) / 2f
+                      drawRoundRect(
+                        color = borderColor,
+                        topLeft = Offset(halfStroke, halfStroke),
+                        size = Size(
+                          (size.width - strokePx).coerceAtLeast(0f),
+                          (size.height - strokePx).coerceAtLeast(0f),
+                        ),
+                        cornerRadius = CornerRadius(radius, radius),
+                        style = Stroke(
+                          width = strokePx,
+                          pathEffect = PathEffect.dashPathEffect(
+                            floatArrayOf(4.dp.toPx(), 3.dp.toPx()),
+                            0f,
+                          ),
+                        ),
+                      )
+                    }
+                  } else {
+                    Modifier
+                  }
+
                   Surface(
                     shape = RoundedCornerShape(999.dp),
-                    color = container,
-                    border = BorderStroke(
-                      width = if (isExcluded) 1.dp else 1.5.dp,
-                      color = accent.copy(alpha = if (isExcluded) 0.35f else 0.75f),
-                    ),
-                    modifier = Modifier.clickable {
+                    color = if (isExcluded || !inVault) MaterialTheme.colorScheme.surface else container,
+                    border = if (useDashed) null else BorderStroke(borderWidth, borderColor),
+                    modifier = dashedMod.clickable {
                       excludedTagKeys = if (isExcluded) excludedTagKeys - key else excludedTagKeys + key
                     },
                   ) {

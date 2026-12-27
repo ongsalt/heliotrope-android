@@ -60,6 +60,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
@@ -497,20 +503,48 @@ fun AutoTagSuggestionChip(
   val inVault = suggestion.isInVault
   val pct = (suggestion.confidence * 100f).roundToInt()
 
+  val borderColor = if (inVault) accent.copy(alpha = 0.65f) else accent.copy(alpha = 0.5f)
+  val borderWidth = 0.75.dp
+  val dashedBorderModifier = if (!inVault) {
+    Modifier.drawWithContent {
+      drawContent()
+      val strokePx = borderWidth.toPx()
+      val halfStroke = strokePx / 2f
+      val radius = (size.height - strokePx).coerceAtLeast(0f) / 2f
+      drawRoundRect(
+        color = borderColor,
+        topLeft = Offset(halfStroke, halfStroke),
+        size = Size(
+          (size.width - strokePx).coerceAtLeast(0f),
+          (size.height - strokePx).coerceAtLeast(0f),
+        ),
+        cornerRadius = CornerRadius(radius, radius),
+        style = Stroke(
+          width = strokePx,
+          pathEffect = PathEffect.dashPathEffect(
+            floatArrayOf(4.dp.toPx(), 3.dp.toPx()),
+            0f,
+          ),
+        ),
+      )
+    }
+  } else {
+    Modifier
+  }
+
   Surface(
-    modifier = modifier.combinedClickable(
-      onClick = onTap,
-      onLongClick = {
-        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-        onLongPress()
-      },
-    ),
+    modifier = modifier
+      .then(dashedBorderModifier)
+      .combinedClickable(
+        onClick = onTap,
+        onLongClick = {
+          haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+          onLongPress()
+        },
+      ),
     shape = RoundedCornerShape(999.dp),
-    color = if (inVault) tagContainerColor(suggestion.effectiveNamespace).copy(alpha = 0.45f) else MaterialTheme.colorScheme.surface,
-    border = BorderStroke(
-      width = 1.dp,
-      color = if (inVault) accent.copy(alpha = 0.78f) else accent.copy(alpha = 0.38f),
-    ),
+    color = if (inVault) tagContainerColor(suggestion.effectiveNamespace) else MaterialTheme.colorScheme.surface,
+    border = if (inVault) BorderStroke(borderWidth, borderColor) else null,
   ) {
     Row(
       modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),

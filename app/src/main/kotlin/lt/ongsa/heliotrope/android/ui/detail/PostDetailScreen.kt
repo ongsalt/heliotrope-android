@@ -731,15 +731,13 @@ private fun PostDetailTopBar(
   val currentIndex = pagerState.currentPage.coerceIn(0, (posts.size - 1).coerceAtLeast(0))
   val currentSummary = posts[currentIndex]
   val currentSha = currentSummary.sha256
-  var activeDetail by remember(currentSha, revision) {
+  var activeDetail by remember(currentSha) {
     mutableStateOf(detailCache[currentSha])
   }
 
   LaunchedEffect(currentSha, revision) {
-    if (activeDetail == null) {
-      activeDetail = detailCache[currentSha]
-        ?: repository.getPostDetail(currentSha)?.also { detailCache[currentSha] = it }
-    }
+    activeDetail = detailCache[currentSha]
+      ?: repository.getPostDetail(currentSha)?.also { detailCache[currentSha] = it }
   }
 
   TopAppBar(
@@ -840,7 +838,7 @@ private fun PostDetailPageBody(
     )
   }
 
-  var post by remember(summary.sha256, revision) {
+  var post by remember(summary.sha256) {
     mutableStateOf(detailCache[summary.sha256])
   }
 
