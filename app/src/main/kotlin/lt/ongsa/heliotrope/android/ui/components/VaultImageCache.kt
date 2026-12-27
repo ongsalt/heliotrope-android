@@ -167,31 +167,42 @@ class VaultImageCache(
   private val heroDispatcher = Dispatchers.IO.limitedParallelism(heroConcurrency.coerceAtLeast(1))
   private val singleflight = SingleflightDecoder<String, ImageBitmap>(scope)
 
-  private val lruCache = object : LruCache<String, CachedImage>(maxMemoryKb.coerceAtLeast(8 * 1024)) {
+  private val thumbBudgetKb = (maxMemoryKb * 35 / 100).coerceAtLeast(8 * 1024)
+  private val fullBudgetKb = (maxMemoryKb - thumbBudgetKb).coerceAtLeast(16 * 1024)
+
+  // Separate thumbnail and full-res caches so 1600px hero / 4096px fullscreen decodes never
+  // evict visible gallery thumbnails needed as instant Frame-0 placeholders.
+  private val thumbCache = object : LruCache<String, CachedImage>(thumbBudgetKb) {
+    override fun sizeOf(key: String, value: CachedImage): Int = value.sizeKb
+  }
+  private val fullCache = object : LruCache<String, CachedImage>(fullBudgetKb) {
     override fun sizeOf(key: String, value: CachedImage): Int = value.sizeKb
   }
 
-  fun getCached(key: String): ImageBitmap? = lruCache.get(key)?.bitmap
+  fun getCached(key: String): ImageBitmap? =
+    fullCache.get(key)?.bitmap ?: thumbCache.get(key)?.bitmap
 
   fun evictAll() {
-    lruCache.evictAll()
+    thumbCache.evictAll()
+    fullCache.evictAll()
   }
 
   fun trimToHalf() {
-    lruCache.trimToSize(lruCache.maxSize() / 2)
+    thumbCache.trimToSize(thumbCache.maxSize() / 2)
+    fullCache.trimToSize(fullCache.maxSize() / 2)
   }
 
   fun evictPost(sha256: String) {
-    lruCache.remove(thumbnailCacheKey(sha256))
-    lruCache.remove(heroImageCacheKey(sha256))
+    thumbCache.remove(thumbnailCacheKey(sha256))
+    fullCache.remove(heroImageCacheKey(sha256))
   }
 
   suspend fun loadThumbnail(sha256: String, mediaFile: File): ImageBitmap? {
     val key = thumbnailCacheKey(sha256)
     return singleflight.getOrDecode(
       key = key,
-      fastLookup = { lruCache.get(key)?.bitmap },
-      onDecoded = { put(key, it) },
+      fastLookup = { thumbCache.get(key)?.bitmap },
+      onDecoded = { putThumb(key, it) },
       dispatcher = thumbDispatcher,
     ) {
       val thumbFile = thumbnailStore.getOrCreate(sha256, mediaFile)
@@ -208,8 +219,8 @@ class VaultImageCache(
     val key = heroImageCacheKey(sha256)
     return singleflight.getOrDecode(
       key = key,
-      fastLookup = { lruCache.get(key)?.bitmap },
-      onDecoded = { put(key, it) },
+      fastLookup = { fullCache.get(key)?.bitmap },
+      onDecoded = { putFull(key, it) },
       dispatcher = heroDispatcher,
     ) {
       decodeHardwareImageBitmap(mediaFile, maxDimensionPx = HERO_MAX_DIMENSION_PX)
@@ -224,8 +235,8 @@ class VaultImageCache(
     val key = fileCacheKey(file, maxDimensionPx)
     return singleflight.getOrDecode(
       key = key,
-      fastLookup = { lruCache.get(key)?.bitmap },
-      onDecoded = { put(key, it) },
+      fastLookup = { fullCache.get(key)?.bitmap },
+      onDecoded = { putFull(key, it) },
       dispatcher = heroDispatcher,
     ) {
       decodeHardwareImageBitmap(file, maxDimensionPx = maxDimensionPx)
@@ -235,10 +246,17 @@ class VaultImageCache(
   fun fileCacheKey(file: File, maxDimensionPx: Int?): String =
     "file:${file.absolutePath}:${file.lastModified()}:${maxDimensionPx ?: 0}"
 
-  private fun put(key: String, bitmap: ImageBitmap) {
+  private fun putThumb(key: String, bitmap: ImageBitmap) {
+    thumbCache.put(key, CachedImage(bitmap = bitmap, sizeKb = bitmapSizeKb(bitmap)))
+  }
+
+  private fun putFull(key: String, bitmap: ImageBitmap) {
+    fullCache.put(key, CachedImage(bitmap = bitmap, sizeKb = bitmapSizeKb(bitmap)))
+  }
+
+  private fun bitmapSizeKb(bitmap: ImageBitmap): Int {
     val bytes = bitmap.width.toLong() * bitmap.height.toLong() * 4L
-    val kb = (bytes / 1024L).toInt().coerceAtLeast(1)
-    lruCache.put(key, CachedImage(bitmap = bitmap, sizeKb = kb))
+    return (bytes / 1024L).toInt().coerceAtLeast(1)
   }
 }
 
@@ -375,18 +393,27 @@ fun LocalFileImage(
   contentScale: ContentScale,
   modifier: Modifier = Modifier,
   placeholderKey: String? = null,
+  placeholderKeys: List<String> = emptyList(),
+  thumbnailFallbackSha: String? = null,
 ) {
   val cache = LocalVaultImageCache.current
   val key = remember(file, maxDimensionPx) { cache.fileCacheKey(file, maxDimensionPx) }
   val initialFull = remember(key, cache) { cache.getCached(key) }
-  val initialDisplay = remember(key, placeholderKey, initialFull, cache) {
-    initialFull ?: placeholderKey?.let { cache.getCached(it) }
+  val initialDisplay = remember(key, placeholderKey, placeholderKeys, initialFull, cache) {
+    initialFull
+      ?: placeholderKey?.let { cache.getCached(it) }
+      ?: placeholderKeys.firstNotNullOfOrNull { cache.getCached(it) }
   }
   var displayed by remember(key) { mutableStateOf(initialDisplay) }
   var hasFull by remember(key) { mutableStateOf(initialFull != null) }
 
-  LaunchedEffect(key, file, maxDimensionPx, cache) {
+  LaunchedEffect(key, file, maxDimensionPx, thumbnailFallbackSha, cache) {
     if (!hasFull) {
+      if (displayed == null && thumbnailFallbackSha != null) {
+        cache.loadThumbnail(thumbnailFallbackSha, file)?.let { thumb ->
+          if (!hasFull) displayed = thumb
+        }
+      }
       cache.loadFile(file, maxDimensionPx)?.let { loaded ->
         displayed = loaded
         hasFull = true

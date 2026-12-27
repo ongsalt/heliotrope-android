@@ -34,6 +34,7 @@ import lt.ongsa.heliotrope.android.ui.components.LocalFileImage
 import lt.ongsa.heliotrope.android.ui.components.LocalHeroImage
 import lt.ongsa.heliotrope.android.ui.transition.LocalDetailVisitController
 import lt.ongsa.heliotrope.android.ui.transition.heroImageCacheKey
+import lt.ongsa.heliotrope.android.ui.transition.thumbnailCacheKey
 
 @Composable
 fun PostDetailHeroImage(
@@ -108,7 +109,8 @@ fun FullscreenZoomableImage(
       maxDimensionPx = FULLSCREEN_MAX_DIMENSION_PX,
       contentDescription = null,
       contentScale = ContentScale.Fit,
-      placeholderKey = sha256?.let(::heroImageCacheKey),
+      placeholderKeys = sha256?.let { listOf(heroImageCacheKey(it), thumbnailCacheKey(it)) }.orEmpty(),
+      thumbnailFallbackSha = sha256,
       modifier = Modifier
         .fillMaxSize()
         .graphicsLayer(
