@@ -35,6 +35,7 @@ import lt.ongsa.heliotrope.android.ui.components.LocalVaultImageCache
 import lt.ongsa.heliotrope.android.ui.detail.PostDetailPagerScreen
 import lt.ongsa.heliotrope.android.ui.detail.PostDetailScreen
 import lt.ongsa.heliotrope.android.ui.gallery.GalleryScreen
+import lt.ongsa.heliotrope.android.ui.gallery.rememberGalleryState
 import lt.ongsa.heliotrope.android.ui.importer.ImportScreen
 import lt.ongsa.heliotrope.android.ui.importer.IncomingSharePayload
 import lt.ongsa.heliotrope.android.ui.settings.AutoTagSettingsScreen
@@ -66,6 +67,9 @@ private sealed interface NavLayer {
   data class Gallery(
     override val id: Long = nextLayerId(),
     val initialFilters: List<SearchFilter> = emptyList(),
+    val isSearchPage: Boolean = false,
+    val openEditorInitially: Boolean = false,
+    val initialSelectedShas: Set<String> = emptySet(),
   ) : NavLayer
 
   data class Import(
@@ -105,7 +109,9 @@ private sealed interface NavLayer {
 private class NavLayerEntry(val layer: NavLayer) {
   val id: Long get() = layer.id
   var isClosing by mutableStateOf(false)
-  var hasInteractiveChild by mutableStateOf(false)
+  var hasInteractiveChild by mutableStateOf(
+    (layer as? NavLayer.Gallery)?.initialSelectedShas?.isNotEmpty() == true,
+  )
   var hasUnsavedImportWork by mutableStateOf(false)
   var onInterceptGesturePop: (() -> Boolean)? = null
 }
@@ -143,8 +149,26 @@ fun MainNavigation(
     if (idx > 0) stack.removeAt(idx)
   }
 
+  fun pushSearchFromHome(initialSelectedShas: Set<String> = emptySet()) {
+    val topActive = stack.lastOrNull { !it.isClosing }
+    if (topActive != null && topActive.id != stack.first().id) return
+    pushLayer(
+      NavLayer.Gallery(
+        isSearchPage = true,
+        openEditorInitially = true,
+        initialSelectedShas = initialSelectedShas,
+      ),
+    )
+  }
+
   fun pushTagSearch(tag: TagEntity) {
-    pushLayer(NavLayer.Gallery(initialFilters = listOf(SearchFilter.ByTag(tag))))
+    pushLayer(
+      NavLayer.Gallery(
+        initialFilters = listOf(SearchFilter.ByTag(tag)),
+        isSearchPage = true,
+        openEditorInitially = false,
+      ),
+    )
   }
 
   fun startFreshImport(payload: IncomingSharePayload?) {
@@ -182,9 +206,12 @@ fun MainNavigation(
                 GalleryLayerHost(
                   app = app,
                   initialFilters = layer.initialFilters,
+                  isSearchPage = false,
+                  openEditorInitially = false,
                   isTopLayer = isTopActiveLayer,
                   onBackLayer = null,
                   onSyncInteractiveDetail = { entry.hasInteractiveChild = it },
+                  onOpenSearchFromHome = ::pushSearchFromHome,
                   onPushTagSearch = ::pushTagSearch,
                   onOpenImport = { startFreshImport(null) },
                   onOpenSettings = { pushLayer(NavLayer.Settings()) },
@@ -202,9 +229,13 @@ fun MainNavigation(
                   GalleryLayerHost(
                     app = app,
                     initialFilters = layer.initialFilters,
+                    initialSelectedShas = layer.initialSelectedShas,
+                    isSearchPage = layer.isSearchPage,
+                    openEditorInitially = layer.openEditorInitially,
                     isTopLayer = isTopActiveLayer,
                     onBackLayer = requestPop,
                     onSyncInteractiveDetail = { entry.hasInteractiveChild = it },
+                    onOpenSearchFromHome = null,
                     onPushTagSearch = ::pushTagSearch,
                     onOpenImport = { startFreshImport(null) },
                     onOpenSettings = { pushLayer(NavLayer.Settings()) },
@@ -404,9 +435,13 @@ private fun formatBatchSaveSummary(result: BatchImportResult): String {
 private fun GalleryLayerHost(
   app: HeliotropeApp,
   initialFilters: List<SearchFilter>,
+  initialSelectedShas: Set<String> = emptySet(),
+  isSearchPage: Boolean,
+  openEditorInitially: Boolean,
   isTopLayer: Boolean,
   onBackLayer: (() -> Unit)?,
   onSyncInteractiveDetail: (Boolean) -> Unit = {},
+  onOpenSearchFromHome: ((Set<String>) -> Unit)? = null,
   onPushTagSearch: (TagEntity) -> Unit,
   onOpenImport: () -> Unit,
   onOpenSettings: () -> Unit,
@@ -429,26 +464,31 @@ private fun GalleryLayerHost(
   val minDragCornerPx = with(density) { 28.dp.toPx() }
   val maxVelocityPxPerSec = with(density) { 4000.dp.toPx() }
 
-  val revision by app.vaultRepository.revision.collectAsState()
-  var activeFilters by remember { mutableStateOf(initialFilters) }
-  var hasGallerySelection by remember { mutableStateOf(false) }
-
   val topInteractiveVisitId = detailVisits.lastOrNull { it.controller.isInteractive }?.id
 
+  val galleryState = rememberGalleryState(
+    repository = app.vaultRepository,
+    appPreferences = app.appPreferences,
+    isSearchPage = isSearchPage,
+    initialFilters = initialFilters,
+    initialSelectedShas = initialSelectedShas,
+    openEditorInitially = openEditorInitially,
+    gridState = gridState,
+    onInteractiveChanged = { galleryInteractive ->
+      onSyncInteractiveDetail(
+        galleryInteractive || detailVisits.any { it.controller.isInteractive },
+      )
+    },
+  )
+
   fun syncHasInteractiveChild() {
-    onSyncInteractiveDetail(hasGallerySelection || detailVisits.any { it.controller.isInteractive })
+    onSyncInteractiveDetail(
+      galleryState.hasInteractiveChild || detailVisits.any { it.controller.isInteractive },
+    )
   }
 
-  // Keep active tag filter chips fresh whenever a tag is renamed, re-namespaced, or deleted.
-  LaunchedEffect(revision) {
-    if (activeFilters.any { it is SearchFilter.ByTag }) {
-      activeFilters = activeFilters.mapNotNull { filter ->
-        when (filter) {
-          is SearchFilter.ByTag -> app.vaultRepository.getTagById(filter.tag.id)?.let(SearchFilter::ByTag)
-          is SearchFilter.ByTerm -> filter
-        }
-      }
-    }
+  LaunchedEffect(galleryState) {
+    galleryState.observeVault()
   }
 
   fun removeVisit(visit: DetailVisitEntry) {
@@ -467,17 +507,12 @@ private fun GalleryLayerHost(
         },
     ) {
       GalleryScreen(
+        state = galleryState,
         repository = app.vaultRepository,
         autoTagManager = app.autoTagManager,
-        activeFilters = activeFilters,
-        onActiveFiltersChange = { activeFilters = it },
-        gridState = gridState,
-        // Only flips when selection mode is active so clicking/closing a post never recomposes GalleryScreen.
-        allowSelectionBack = isTopLayer && hasGallerySelection && topInteractiveVisitId == null,
-        onSelectionModeChanged = { inSelectMode ->
-          hasGallerySelection = inSelectMode
-          syncHasInteractiveChild()
-        },
+        allowSelectionBack = isTopLayer && galleryState.isSelectionMode && !galleryState.searchEditor.isOpen && topInteractiveVisitId == null,
+        allowEditorBack = isTopLayer && galleryState.searchEditor.isOpen && topInteractiveVisitId == null,
+        onOpenSearch = onOpenSearchFromHome,
         externalSnackbar = externalSnackbar,
         onConsumeExternalSnackbar = onConsumeExternalSnackbar,
         onOpenPost = { queryPosts, initialIndex ->

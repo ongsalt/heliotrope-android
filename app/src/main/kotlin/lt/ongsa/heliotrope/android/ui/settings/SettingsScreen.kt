@@ -37,6 +37,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import lt.ongsa.heliotrope.android.data.autotag.AutoTagManager
 import lt.ongsa.heliotrope.android.data.prefs.AppPreferences
+import lt.ongsa.heliotrope.android.data.prefs.SearchEditorStyle
 import lt.ongsa.heliotrope.android.data.prefs.SharePostSaveAction
 import lt.ongsa.heliotrope.android.data.remote.SourceExtractorRegistry
 import lt.ongsa.heliotrope.android.data.repository.VaultRepository
@@ -63,6 +64,7 @@ fun SettingsScreen(
 ) {
   val revision by repository.revision.collectAsState()
   val sharePostSaveAction by appPreferences.sharePostSaveAction.collectAsState()
+  val searchEditorStyle by appPreferences.searchEditorStyle.collectAsState()
   val autoTagSettings by autoTagManager.preferences.settings.collectAsState()
   val autoTagCatalog by autoTagManager.catalog.collectAsState()
   var stats by remember { mutableStateOf<VaultStats?>(null) }
@@ -139,6 +141,40 @@ fun SettingsScreen(
           subtitle = autoTagSubtitle,
           onClick = onOpenAutoTagSettings,
         )
+      }
+
+      // Search
+      SettingsSection(title = "Search") {
+        Column(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Text(
+            text = "Search editor layout",
+            style = MaterialTheme.typography.bodyMedium,
+          )
+          Text(
+            text = "Choose between the full-screen editor with a 2-row keyboard suggestion strip or the Material 3 vertical suggestion list.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+            SearchEditorStyle.entries.forEachIndexed { index, style ->
+              TactileSegmentedButton(
+                selected = searchEditorStyle == style,
+                onClick = { appPreferences.setSearchEditorStyle(style) },
+                shape = SegmentedButtonDefaults.itemShape(
+                  index = index,
+                  count = SearchEditorStyle.entries.size,
+                ),
+              ) {
+                Text(style.label, style = MaterialTheme.typography.labelMedium)
+              }
+            }
+          }
+        }
       }
 
       // Import Behavior
