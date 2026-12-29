@@ -1,15 +1,10 @@
 package lt.ongsa.heliotrope.android.ui.detail
 
-import android.os.SystemClock
-import androidx.activity.BackEventCompat
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -72,13 +67,7 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.PointerEventType
-import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChangeIgnoreConsumed
-import androidx.compose.ui.input.pointer.util.VelocityTracker
-import androidx.compose.ui.input.pointer.util.addPointerInputChange
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -86,12 +75,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
-import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import java.io.File
-import kotlin.coroutines.cancellation.CancellationException
-import kotlin.math.abs
-import kotlin.math.hypot
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -107,12 +92,13 @@ import lt.ongsa.heliotrope.android.domain.util.parseTagInputs
 import lt.ongsa.heliotrope.android.ui.components.LocalVaultImageCache
 import lt.ongsa.heliotrope.android.ui.components.shareVaultImage
 import lt.ongsa.heliotrope.android.ui.theme.TactileIconButton
+import lt.ongsa.heliotrope.android.ui.transition.DetailEditPredictiveBackEffect
+import lt.ongsa.heliotrope.android.ui.transition.DetailViewPredictiveBackEffect
 import lt.ongsa.heliotrope.android.ui.transition.LocalDetailVisitController
 import lt.ongsa.heliotrope.android.ui.transition.ScreenCornerRadiiPx
 import lt.ongsa.heliotrope.android.ui.transition.VisitHeroOverlay
 import lt.ongsa.heliotrope.android.ui.transition.VisitPhase
-import lt.ongsa.heliotrope.android.ui.transition.applyPopGuardResistance
-import lt.ongsa.heliotrope.android.ui.transition.isNonEdgeBackEvent
+import lt.ongsa.heliotrope.android.ui.transition.detailPullDownGesture
 
 /**
  * Multi-post pager detail view backed by the active Gallery query results.
@@ -346,115 +332,28 @@ fun PostDetailPagerScreen(
     }
   }
 
-  // OS predictive back edge swipe drives 2D rounded-card finger-follow for the currently visible page!
-  // Non-edge Back presses (EDGE_NONE / (0, 0)) skip interactive drag and trigger a clean hero close.
-  PredictiveBackHandler(
-    enabled = isTopLayer && isVisitInteractive && visitController != null && !isEditing && !isFullscreen,
-  ) { backEvents ->
-    var hasEdgeGesture = false
-    var startTouchX: Float? = null
-    var startTouchY: Float? = null
-    var lastOffset: Offset? = null
-    val velocityTracker = VelocityTracker()
-    val currentSummary = latestPosts.getOrNull(pagerState.currentPage)
-    val targetSha = currentSummary?.sha256
-    if (currentSummary != null && visitController?.activeSha != currentSummary.sha256) {
-      visitController?.syncActiveHero(currentSummary.sha256, mediaFileForSummary(currentSummary))
-    }
-    try {
-      backEvents.collect { ev ->
-        if (isNonEdgeBackEvent(ev)) return@collect
-        hasEdgeGesture = true
-        val baseX = startTouchX ?: ev.touchX.also { startTouchX = it }
-        val baseY = startTouchY ?: ev.touchY.also { startTouchY = it }
-        val rawDx = ev.touchX - baseX
-        val sign = if (ev.swipeEdge == BackEventCompat.EDGE_LEFT) 1f else -1f
-        val dx = if (abs(rawDx) > 1f) {
-          rawDx * 0.9f
-        } else {
-          sign * ev.progress * (visitController?.dismissThresholdPx ?: 600f) * 0.9f
-        }
-        val dy = (ev.touchY - baseY) * 0.85f
-        val offset = Offset(dx, dy)
-        if (offset != lastOffset) {
-          lastOffset = offset
-          val timeMs = ev.frameTimeMillis.takeIf { it > 0L } ?: SystemClock.uptimeMillis()
-          velocityTracker.addPosition(timeMs, offset)
-        }
-        if (targetSha != null) {
-          visitController?.updatePredictiveBack(
-            sha256 = targetSha,
-            offset = offset,
-            progress = ev.progress,
-          )
-        }
-      }
-      if (visitController != null) {
-        visitController.startClosing(
-          velocity = if (hasEdgeGesture) velocityTracker.calculateVelocity() else Velocity.Zero,
-          onClosed = latestOnBack,
-        )
-      } else {
-        latestOnBack()
-      }
-    } catch (_: CancellationException) {
-      if (hasEdgeGesture) {
-        visitController?.cancelDrag(velocity = velocityTracker.calculateVelocity())
-      }
-    }
-  }
-
   val editBackWidthPx = with(LocalDensity.current) {
     LocalConfiguration.current.screenWidthDp.dp.toPx().coerceAtLeast(1f)
   }
   var isExitingEditBack by remember { mutableStateOf(false) }
 
-  // Zoom-based rubber-band predictive back while editing metadata: gently shrinks into a 2D
-  // floating card with resistance, then springs back to full screen and exits edit mode on release.
-  // Non-edge Back presses (EDGE_NONE / (0, 0)) exit edit mode directly without rubber-band flash.
-  PredictiveBackHandler(enabled = isTopLayer && isVisitInteractive && isEditing && !isFullscreen) { backEvents ->
-    var hasEdgeGesture = false
-    var startTouchX: Float? = null
-    var startTouchY: Float? = null
-    val currentSummary = latestPosts.getOrNull(pagerState.currentPage)
-    val targetSha = currentSummary?.sha256
-    if (currentSummary != null && visitController?.activeSha != currentSummary.sha256) {
-      visitController?.syncActiveHero(currentSummary.sha256, mediaFileForSummary(currentSummary))
-    }
-    try {
-      backEvents.collect { ev ->
-        if (isNonEdgeBackEvent(ev)) return@collect
-        hasEdgeGesture = true
-        isExitingEditBack = true
-        val baseX = startTouchX ?: ev.touchX.also { startTouchX = it }
-        val baseY = startTouchY ?: ev.touchY.also { startTouchY = it }
-        val sign = if (ev.swipeEdge == BackEventCompat.EDGE_LEFT) 1f else -1f
-        val rawDx = ev.touchX - baseX
-        val rawDy = ev.touchY - baseY
-        val effectiveDx = if (abs(rawDx) > 1f) rawDx else sign * ev.progress * editBackWidthPx * 0.5f
-        val rubberDx = applyPopGuardResistance(effectiveDx, editBackWidthPx) * 0.65f
-        val rubberDy = applyPopGuardResistance(rawDy, editBackWidthPx) * 0.65f
-        val rubberProgress = (ev.progress * 0.35f).coerceIn(0f, 0.35f)
-        if (targetSha != null) {
-          visitController?.updatePredictiveBack(
-            sha256 = targetSha,
-            offset = Offset(rubberDx, rubberDy),
-            progress = rubberProgress,
-          )
-        }
-      }
-      isExitingEditBack = false
-      if (hasEdgeGesture) {
-        visitController?.cancelDrag()
-      }
-      latestRequestExitEdit()
-    } catch (_: CancellationException) {
-      isExitingEditBack = false
-      if (hasEdgeGesture) {
-        visitController?.cancelDrag()
-      }
-    }
-  }
+  DetailViewPredictiveBackEffect(
+    enabled = isTopLayer && isVisitInteractive && visitController != null && !isEditing && !isFullscreen,
+    visitController = visitController,
+    currentPostProvider = { latestPosts.getOrNull(pagerState.currentPage) },
+    mediaFileFor = ::mediaFileForSummary,
+    onClosed = { latestOnBack() },
+  )
+
+  DetailEditPredictiveBackEffect(
+    enabled = isTopLayer && isVisitInteractive && isEditing && !isFullscreen,
+    visitController = visitController,
+    editBackWidthPx = editBackWidthPx,
+    currentPostProvider = { latestPosts.getOrNull(pagerState.currentPage) },
+    mediaFileFor = ::mediaFileForSummary,
+    onExitingChanged = { isExitingEditBack = it },
+    onRequestExitEdit = { latestRequestExitEdit() },
+  )
   BackHandler(enabled = isTopLayer && isVisitInteractive && isFullscreen) { setFullscreen(null) }
 
   val currentFullscreen = fullscreenTarget
@@ -548,140 +447,21 @@ fun PostDetailPagerScreen(
     }
   }
 
-  // Pull-down-to-dismiss gesture intercepts downward drags on PointerEventPass.Initial ONLY when
-  // the current page started at scroll == 0 and the user deliberately swipes downward.
-  // In edit mode it applies the same zoom rubber-band resistance as predictive back and exits edit
-  // mode on a deliberate pull-down release.
   val latestIsEditing by rememberUpdatedState(isEditing)
-  val pullDownGestureMod = if (isVisitInteractive && !isFullscreen && visitController != null) {
-    Modifier.pointerInput(visitController, editBackWidthPx) {
-      awaitEachGesture {
-        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-        if (!visitController.isInteractive) return@awaitEachGesture
-        val currentSummary = latestPosts.getOrNull(pagerState.currentPage) ?: return@awaitEachGesture
-        val currentSha = currentSummary.sha256
-        val editingAtDown = latestIsEditing
-        val viewportTop = visitController.detailViewportTop ?: 0f
-        val startedInViewport = down.position.y >= viewportTop
-        val startedAtTop = (pageScrollStates[currentSha]?.value ?: 0) == 0
-        val hitBounds = visitController.heroOverlayRect ?: visitController.detailHeroBounds
-        val startedOnHero = !editingAtDown && startedInViewport && hitBounds?.contains(down.position) == true
-
-        val touchSlop = viewConfiguration.touchSlop
-        val velocityTracker = VelocityTracker()
-        velocityTracker.addPointerInputChange(down)
-
-        var lockedPullDown = false
-        var startOffset = Offset.Zero
-        var dragOrigin = down.position
-        var lastRawDy = 0f
-
-        while (true) {
-          val event = awaitPointerEvent(pass = PointerEventPass.Initial)
-          val change = event.changes.firstOrNull { it.id == down.id } ?: break
-
-          val dx = change.position.x - down.position.x
-          val dy = change.position.y - down.position.y
-
-          if (!change.pressed) {
-            if (!lockedPullDown && startedOnHero) {
-              val awayFromBackEdge =
-                down.position.x > visitController.edgeGuardPx &&
-                  down.position.x < (size.width - visitController.edgeGuardPx)
-              val isCleanTap =
-                event.type == PointerEventType.Release &&
-                  change.changedToUp() &&
-                  awayFromBackEdge &&
-                  visitController.phase == VisitPhase.Resting &&
-                  pagerState.currentPageOffsetFraction == 0f &&
-                  hypot(dx, dy) < touchSlop
-              if (isCleanTap) {
-                mediaFileForSummary(currentSummary)?.let { setFullscreen(currentSummary.sha256 to it) }
-              }
-            }
-            break
-          }
-
-          if (change.positionChangeIgnoreConsumed() != Offset.Zero) {
-            velocityTracker.addPointerInputChange(change)
-          }
-
-          if (!lockedPullDown) {
-            val absX = abs(dx)
-            val absY = abs(dy)
-            if (absX > touchSlop || absY > touchSlop) {
-              val isPullDownFromTop = startedInViewport &&
-                startedAtTop &&
-                dy > 0f &&
-                absY > absX * 1.15f &&
-                abs(pagerState.currentPageOffsetFraction) < 0.02f
-              val grabbedOffset = if (isPullDownFromTop) {
-                if (visitController.activeSha != currentSha) {
-                  visitController.syncActiveHero(currentSha, mediaFileForSummary(currentSummary))
-                }
-                visitController.beginDirectDrag(currentSha)
-              } else {
-                null
-              }
-              if (grabbedOffset != null) {
-                startOffset = grabbedOffset
-                dragOrigin = change.position
-                lockedPullDown = true
-                if (editingAtDown) {
-                  isExitingEditBack = true
-                }
-                change.consume()
-              } else {
-                // Non-downward swipe (horizontal pager, vertical scroll, or top bar): ignore and
-                // let child gesture handlers own the gesture untouched.
-                break
-              }
-            }
-          } else {
-            change.consume()
-            val rawX = change.position.x - dragOrigin.x
-            val rawY = change.position.y - dragOrigin.y
-            lastRawDy = rawY
-            if (editingAtDown) {
-              val rubberDx = applyPopGuardResistance(rawX, editBackWidthPx) * 0.65f
-              val clampedRawY = if (rawY < 0f) rawY * 0.25f else rawY
-              val rubberDy = applyPopGuardResistance(clampedRawY, editBackWidthPx) * 0.65f
-              val rubberProgress = (clampedRawY.coerceAtLeast(0f) / visitController.dismissThresholdPx * 0.35f)
-                .coerceIn(0f, 0.35f)
-              visitController.updatePredictiveBack(
-                sha256 = currentSha,
-                offset = Offset(rubberDx, rubberDy),
-                progress = rubberProgress,
-              )
-            } else {
-              // Full 1:1 2D finger following (soft rubber-band only if pushed upward past origin).
-              val nextX = startOffset.x + rawX
-              val nextY = if (startOffset.y + rawY < 0f) (startOffset.y + rawY) * 0.25f else startOffset.y + rawY
-              visitController.updateDirectDrag(Offset(nextX, nextY))
-            }
-          }
-        }
-
-        if (lockedPullDown) {
-          val velocity = velocityTracker.calculateVelocity()
-          if (editingAtDown) {
-            isExitingEditBack = false
-            visitController.cancelDrag()
-            if (lastRawDy > visitController.dismissThresholdPx * 0.55f || velocity.y > 1200f) {
-              latestRequestExitEdit()
-            }
-          } else {
-            visitController.finishDirectDrag(
-              velocity = velocity,
-              onClosed = latestOnBack,
-            )
-          }
-        }
-      }
-    }
-  } else {
-    Modifier
-  }
+  val pullDownGestureMod = Modifier.detailPullDownGesture(
+    enabled = isVisitInteractive && !isFullscreen,
+    visitController = visitController,
+    pagerState = pagerState,
+    pageScrollStates = pageScrollStates,
+    editBackWidthPx = editBackWidthPx,
+    isEditingProvider = { latestIsEditing },
+    currentPostProvider = { latestPosts.getOrNull(pagerState.currentPage) },
+    mediaFileFor = ::mediaFileForSummary,
+    onHeroTap = { summary, file -> setFullscreen(summary.sha256 to file) },
+    onExitingEditChanged = { isExitingEditBack = it },
+    onRequestExitEdit = { latestRequestExitEdit() },
+    onClosed = { latestOnBack() },
+  )
 
   val bgColor = MaterialTheme.colorScheme.background
   val touchBlockMod = if (isVisitInteractive) Modifier.pointerInput(Unit) {} else Modifier
