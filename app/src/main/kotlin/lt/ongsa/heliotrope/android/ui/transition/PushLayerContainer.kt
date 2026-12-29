@@ -3,7 +3,6 @@ package lt.ongsa.heliotrope.android.ui.transition
 import android.os.SystemClock
 import androidx.activity.BackEventCompat
 import androidx.activity.compose.PredictiveBackHandler
-import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -30,8 +29,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.abs
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
 
 enum class PushLayerPhase {
   Entering,
@@ -83,31 +80,21 @@ fun PushLayerContainer(
       }
     }
 
-    val offsetXAnim = remember { Animatable(widthPx) }
-    var liveOffsetX by remember { mutableStateOf<Float?>(null) }
-    var activeJob by remember { mutableStateOf<Job?>(null) }
+    val offsetX = remember { TransitionFloat(widthPx) }
     var phase by remember { mutableStateOf(PushLayerPhase.Entering) }
-
-    fun currentOffsetX(): Float = liveOffsetX ?: offsetXAnim.value
 
     fun animateToRest(velocityX: Float = 0f) {
       if (phase == PushLayerPhase.Closing) return
-      val start = currentOffsetX()
       phase = PushLayerPhase.SnappingBack
-      liveOffsetX = start
-      activeJob?.cancel()
-      activeJob = scope.launch {
-        offsetXAnim.snapTo(start)
-        liveOffsetX = null
-        offsetXAnim.animateTo(
-          targetValue = 0f,
-          animationSpec = PageSlideEnterSpring,
-          initialVelocity = velocityX.coerceIn(-maxVelocityPx, maxVelocityPx),
-        )
+      offsetX.launchAnimateTo(
+        scope = scope,
+        targetValue = 0f,
+        animationSpec = PageSlideEnterSpring,
+        initialVelocity = velocityX.coerceIn(-maxVelocityPx, maxVelocityPx),
+      ) {
         if (phase == PushLayerPhase.SnappingBack) {
           phase = PushLayerPhase.Resting
         }
-        activeJob = null
       }
     }
 
@@ -126,29 +113,24 @@ fun PushLayerContainer(
       phase = PushLayerPhase.Closing
       onStartClosing()
 
-      val start = currentOffsetX()
-      val targetX = targetSign * widthPx
-      liveOffsetX = start
-      activeJob?.cancel()
-      activeJob = scope.launch {
-        offsetXAnim.snapTo(start)
-        liveOffsetX = null
-        offsetXAnim.animateTo(
-          targetValue = targetX,
-          animationSpec = PageSlidePopSpring,
-          initialVelocity = velocityX.coerceIn(-maxVelocityPx, maxVelocityPx),
-        )
-        onPopped()
-      }
+      offsetX.launchAnimateTo(
+        scope = scope,
+        targetValue = targetSign * widthPx,
+        animationSpec = PageSlidePopSpring,
+        initialVelocity = velocityX.coerceIn(-maxVelocityPx, maxVelocityPx),
+        onFinished = onPopped,
+      )
     }
 
     LaunchedEffect(Unit) {
-      offsetXAnim.animateTo(
+      offsetX.launchAnimateTo(
+        scope = scope,
         targetValue = 0f,
         animationSpec = PageSlideEnterSpring,
-      )
-      if (phase == PushLayerPhase.Entering) {
-        phase = PushLayerPhase.Resting
+      ) {
+        if (phase == PushLayerPhase.Entering) {
+          phase = PushLayerPhase.Resting
+        }
       }
     }
 
@@ -167,8 +149,6 @@ fun PushLayerContainer(
         backEvents.collect { ev ->
           if (isNonEdgeBackEvent(ev)) return@collect
           hasEdgeGesture = true
-          activeJob?.cancel()
-          activeJob = null
           phase = PushLayerPhase.Dragging
           val baseX = startTouchX ?: ev.touchX.also { startTouchX = it }
           val sign = if (ev.swipeEdge == BackEventCompat.EDGE_RIGHT) -1f else 1f
@@ -179,13 +159,13 @@ fun PushLayerContainer(
             lastDx = dx
             velocityTracker.addPosition(SystemClock.uptimeMillis(), Offset(dx, 0f))
           }
-          liveOffsetX = if (hasPopGuard) applyPopGuardResistance(dx, widthPx) else dx
+          offsetX.value = if (hasPopGuard) applyPopGuardResistance(dx, widthPx) else dx
         }
         if (!hasEdgeGesture) {
           commitPop(targetSign = 1f, velocityX = 0f, fromGesture = true)
         } else {
           val vx = velocityTracker.calculateVelocity().x
-          val finalX = currentOffsetX()
+          val finalX = offsetX.value
           val exitSign = when {
             abs(finalX) > 2f -> if (finalX < 0f) -1f else 1f
             else -> lastSign
@@ -239,9 +219,7 @@ fun PushLayerContainer(
               if (absX > touchSlop || absY > touchSlop) {
                 val isRightSwipe = dx > 0f && absX > absY * 1.2f
                 if (isRightSwipe) {
-                  activeJob?.cancel()
-                  activeJob = null
-                  val curVisualX = currentOffsetX()
+                  val curVisualX = offsetX.value
                   startRawOffsetX = if (hasPopGuard) {
                     invertPopGuardResistance(curVisualX, widthPx)
                   } else {
@@ -249,7 +227,7 @@ fun PushLayerContainer(
                   }
                   currentRawOffsetX = startRawOffsetX
                   dragOriginX = change.position.x
-                  liveOffsetX = curVisualX
+                  offsetX.value = curVisualX
                   phase = PushLayerPhase.Dragging
                   lockedSwipe = true
                   change.consume()
@@ -261,7 +239,7 @@ fun PushLayerContainer(
             } else {
               change.consume()
               currentRawOffsetX = (startRawOffsetX + (change.position.x - dragOriginX)).coerceAtLeast(0f)
-              liveOffsetX = if (hasPopGuard) {
+              offsetX.value = if (hasPopGuard) {
                 applyPopGuardResistance(currentRawOffsetX, widthPx)
               } else {
                 currentRawOffsetX
@@ -271,7 +249,7 @@ fun PushLayerContainer(
 
           if (lockedSwipe) {
             val vx = velocityTracker.calculateVelocity().x
-            val commitDistance = if (hasPopGuard) currentRawOffsetX else currentOffsetX()
+            val commitDistance = if (hasPopGuard) currentRawOffsetX else offsetX.value
             if (shouldCommitPageSlideDismiss(commitDistance, vx, widthPx)) {
               commitPop(targetSign = 1f, velocityX = vx, fromGesture = true)
             } else {
@@ -289,7 +267,7 @@ fun PushLayerContainer(
       modifier = Modifier
         .fillMaxSize()
         .drawBehind {
-          val progress = (abs(currentOffsetX()) / widthPx).coerceIn(0f, 1f)
+          val progress = (abs(offsetX.value) / widthPx).coerceIn(0f, 1f)
           val scrimAlpha = (1f - progress) * maxScrimAlpha
           if (scrimAlpha > 0.001f) {
             drawRect(Color.Black, alpha = scrimAlpha)
@@ -304,7 +282,7 @@ fun PushLayerContainer(
         .fillMaxSize()
         .then(pageSwipeMod)
         .graphicsLayer {
-          val tx = currentOffsetX()
+          val tx = offsetX.value
           val isMoving = abs(tx) > 0.5f
           translationX = tx
           if (isMoving && screenCorners.maxRadius > 0.5f) {

@@ -2,7 +2,6 @@ package lt.ongsa.heliotrope.android.ui.transition
 
 import android.view.RoundedCorner
 import android.view.View
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.tween
@@ -11,10 +10,13 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -30,6 +32,7 @@ import java.io.File
 import kotlin.math.abs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
 
 val LocalGalleryCellRegistry = compositionLocalOf<GalleryCellRegistry?> { null }
@@ -233,16 +236,20 @@ class DetailVisitController(
   var detailViewportTop by mutableStateOf<Float?>(null)
     private set
 
-  // Single unified rect pair across Opening, Dragging, SnappingBack, and Closing.
-  private val heroRectAnim = Animatable(initialHeroRect ?: Rect.Zero, Rect.VectorConverter)
-  private val containerRectAnim = Animatable(initialContainerRect ?: initialHeroRect ?: Rect.Zero, Rect.VectorConverter)
+  // Single lockstep SpecAnimation set driven by ONE withFrameNanos loop across Opening,
+  // Dragging, SnappingBack, and Closing (zero Frame-0 coroutine delay, zero cross-job drift).
+  private val heroRectAnim = SpecAnimation(Rect.VectorConverter, ZeroVector4D, initialHeroRect ?: Rect.Zero)
+  private val containerRectAnim = SpecAnimation(
+    Rect.VectorConverter,
+    ZeroVector4D,
+    initialContainerRect ?: initialHeroRect ?: Rect.Zero,
+  )
+  private val dragFractionAnim = SpecAnimation(Float.VectorConverter, ZeroVector1D, 0f)
 
-  private var liveHeroRect by mutableStateOf(initialHeroRect)
-  private var liveContainerRect by mutableStateOf(initialContainerRect ?: initialHeroRect)
-
-  // Drag / floating-card progress [0f..1f] (only non-zero during Dragging / SnappingBack).
-  private val dragFractionAnim = Animatable(0f)
-  private var liveDragFraction by mutableStateOf<Float?>(null)
+  // Snapshot-backed current frame values updated synchronously on drag or once per frame tick.
+  private var heroRectState by mutableStateOf(initialHeroRect)
+  private var containerRectState by mutableStateOf(initialContainerRect ?: initialHeroRect)
+  private var dragFractionState by mutableFloatStateOf(0f)
 
   // Corner & scrim interpolation anchors for Opening and Closing.
   private var openStartWidthPx = initialContainerRect?.width ?: initialHeroRect?.width ?: 0f
@@ -264,9 +271,7 @@ class DetailVisitController(
   private var dragOffset = Offset.Zero
   private var openAnimationLaunched = false
 
-  private var heroJob: Job? = null
-  private var containerJob: Job? = null
-  private var dragFractionJob: Job? = null
+  private var frameJob: Job? = null
 
   /** True when THIS visit's own [VisitHeroOverlay] owns drawing the hero image (aspect morphing). */
   val isHeroOverlayVisible: Boolean
@@ -279,9 +284,9 @@ class DetailVisitController(
   val currentHeroRect: Rect?
     get() {
       if (phase == VisitPhase.Resting) return null
-      val base = liveHeroRect ?: heroRectAnim.value
+      val base = heroRectState ?: return null
       if (base.width <= 0f || base.height <= 0f) return null
-      return if (liveHeroRect == null && phase == VisitPhase.Closing && targetScrollDelta != Offset.Zero) {
+      return if (phase == VisitPhase.Closing && targetScrollDelta != Offset.Zero) {
         base.translate(targetScrollDelta)
       } else {
         base
@@ -301,15 +306,15 @@ class DetailVisitController(
     }
 
   val currentHeroVelocity: Rect
-    get() = heroRectAnim.velocity
+    get() = heroRectAnim.velocityAsValue
 
   /** Current screen-space clip rect for the opaque Detail card in ALL animated phases (`null` at `Resting`). */
   val containerClipRect: Rect?
     get() {
       if (phase == VisitPhase.Resting) return null
-      val raw = liveContainerRect ?: containerRectAnim.value
+      val raw = containerRectState ?: return null
       if (raw.width <= 0f || raw.height <= 0f) return null
-      val translated = if (liveContainerRect == null && phase == VisitPhase.Closing && targetScrollDelta != Offset.Zero) {
+      val translated = if (phase == VisitPhase.Closing && targetScrollDelta != Offset.Zero) {
         raw.translate(targetScrollDelta)
       } else {
         raw
@@ -359,7 +364,7 @@ class DetailVisitController(
           lerpCorners(openStartCorners, screenCorners, progress)
         }
         VisitPhase.Dragging, VisitPhase.SnappingBack -> {
-          val frac = (liveDragFraction ?: dragFractionAnim.value).coerceIn(0f, 1f)
+          val frac = dragFractionState.coerceIn(0f, 1f)
           val target = floatingDragCorners(screenCorners)
           lerpCorners(screenCorners, target, frac)
         }
@@ -403,7 +408,7 @@ class DetailVisitController(
         progress * MAX_BACKDROP_SCRIM_ALPHA
       }
       VisitPhase.Dragging, VisitPhase.SnappingBack -> {
-        val frac = (liveDragFraction ?: dragFractionAnim.value).coerceIn(0f, 1f)
+        val frac = dragFractionState.coerceIn(0f, 1f)
         (1f - frac) * MAX_BACKDROP_SCRIM_ALPHA
       }
       VisitPhase.Closing -> {
@@ -472,22 +477,53 @@ class DetailVisitController(
     }
 
     if (phase == VisitPhase.Opening || phase == VisitPhase.SnappingBack) {
-      cancelJobs()
-      liveHeroRect = null
-      liveContainerRect = null
-      liveDragFraction = null
-      targetAnchorTopLeft = null
-      targetScrollDelta = Offset.Zero
-      phase = VisitPhase.Resting
+      resetToResting()
     }
 
     activeSha = sha256
     activeMediaFile = mediaFile
   }
 
+  private fun resetToResting() {
+    cancelJobs()
+    heroRectState = null
+    containerRectState = null
+    dragFractionState = 0f
+    dragOffset = Offset.Zero
+    targetAnchorTopLeft = null
+    targetScrollDelta = Offset.Zero
+    phase = VisitPhase.Resting
+  }
+
+  private fun runFrameLoop(onSettled: () -> Unit) {
+    cancelJobs()
+    frameJob = scope.launch {
+      val durationScale = currentCoroutineContext()[MotionDurationScale]
+      while (heroRectAnim.isRunning || containerRectAnim.isRunning || dragFractionAnim.isRunning) {
+        withFrameNanos { frameNanos ->
+          val scale = durationScale?.scaleFactor ?: 1f
+          if (heroRectAnim.isRunning) {
+            heroRectAnim.advance(frameNanos, scale)
+            heroRectState = heroRectAnim.value
+          }
+          if (containerRectAnim.isRunning) {
+            containerRectAnim.advance(frameNanos, scale)
+            containerRectState = containerRectAnim.value
+          }
+          if (dragFractionAnim.isRunning) {
+            dragFractionAnim.advance(frameNanos, scale)
+            dragFractionState = dragFractionAnim.value
+          }
+        }
+      }
+      frameJob = null
+      onSettled()
+    }
+  }
+
   private fun launchOpenAnimation(targetHeroRect: Rect) {
-    val startHero = liveHeroRect ?: initialHeroRect ?: targetHeroRect
-    val startContainer = liveContainerRect ?: initialContainerRect ?: startHero
+    val startHero = heroRectState ?: initialHeroRect ?: targetHeroRect
+    val startContainer = containerRectState ?: initialContainerRect ?: startHero
     val rootSize = cellRegistry.rootSize()
     val targetContainer = if (rootSize != null) {
       Rect(0f, 0f, rootSize.width, rootSize.height)
@@ -499,39 +535,27 @@ class DetailVisitController(
     targetAnchorTopLeft = targetHeroRect.topLeft
     targetScrollDelta = Offset.Zero
 
-    containerJob?.cancel()
-    containerJob = scope.launch {
-      if (startContainer.width > 0f && startContainer.height > 0f) {
-        containerRectAnim.snapTo(startContainer)
-      }
-      liveContainerRect = null
-      containerRectAnim.animateTo(
-        targetValue = targetContainer,
-        animationSpec = HeroOpenSpring,
-        initialVelocity = initialHeroVelocity,
-      )
-      containerJob = null
-    }
+    heroRectState = startHero
+    containerRectState = startContainer
+    dragFractionState = 0f
 
-    heroJob?.cancel()
-    heroJob = scope.launch {
-      if (startHero.width > 0f && startHero.height > 0f) {
-        heroRectAnim.snapTo(startHero)
-      }
-      liveHeroRect = null
-      heroRectAnim.animateTo(
-        targetValue = targetHeroRect,
-        animationSpec = HeroOpenSpring,
-        initialVelocity = initialHeroVelocity,
-      )
+    heroRectAnim.animateWithValueVelocity(
+      from = startHero,
+      to = targetHeroRect,
+      spec = HeroOpenSpring,
+      initialVelocity = initialHeroVelocity,
+    )
+    containerRectAnim.animateWithValueVelocity(
+      from = startContainer,
+      to = targetContainer,
+      spec = HeroOpenSpring,
+      initialVelocity = initialHeroVelocity,
+    )
+    dragFractionAnim.snapTo(0f)
+
+    runFrameLoop {
       if (phase == VisitPhase.Opening) {
-        cancelJobs()
-        liveHeroRect = null
-        liveContainerRect = null
-        liveDragFraction = null
-        targetAnchorTopLeft = null
-        targetScrollDelta = Offset.Zero
-        phase = VisitPhase.Resting
+        resetToResting()
       }
     }
   }
@@ -592,13 +616,18 @@ class DetailVisitController(
       restingHero.center
     }
 
-    liveHeroRect = scaleAndTranslateRect(restingHero, pivot, scale, offset)
-    liveContainerRect = if (rootSize != null) {
+    val nextHero = scaleAndTranslateRect(restingHero, pivot, scale, offset)
+    val nextContainer = if (rootSize != null) {
       scaleAndTranslateRect(Rect(0f, 0f, rootSize.width, rootSize.height), pivot, scale, offset)
     } else {
-      liveHeroRect
+      nextHero
     }
-    liveDragFraction = fraction
+    heroRectAnim.snapTo(nextHero)
+    containerRectAnim.snapTo(nextContainer)
+    dragFractionAnim.snapTo(fraction)
+    heroRectState = nextHero
+    containerRectState = nextContainer
+    dragFractionState = fraction
   }
 
   fun finishDirectDrag(velocity: Velocity, onClosed: () -> Unit) {
@@ -617,65 +646,43 @@ class DetailVisitController(
     val screenRect = rootSize?.let { Rect(0f, 0f, it.width, it.height) }
     val startHero = currentHeroRect
     val startContainer = containerClipRect ?: screenRect
-    val startDragFrac = (liveDragFraction ?: dragFractionAnim.value).coerceIn(0f, 1f)
+    val startDragFrac = dragFractionState.coerceIn(0f, 1f)
 
     if (restingHero == null || startHero == null || startContainer == null || screenRect == null) {
-      liveHeroRect = null
-      liveContainerRect = null
-      liveDragFraction = null
-      dragOffset = Offset.Zero
-      phase = VisitPhase.Resting
+      resetToResting()
       return
     }
 
     phase = VisitPhase.SnappingBack
-    liveHeroRect = startHero
-    liveContainerRect = startContainer
-    liveDragFraction = startDragFrac
+    heroRectState = startHero
+    containerRectState = startContainer
+    dragFractionState = startDragFrac
 
     val vx = velocity.x.coerceIn(-maxVelocityPxPerSec, maxVelocityPxPerSec)
     val vy = velocity.y.coerceIn(-maxVelocityPxPerSec, maxVelocityPxPerSec)
     val rectVel = Rect(vx, vy, vx, vy)
 
-    dragFractionJob?.cancel()
-    dragFractionJob = scope.launch {
-      dragFractionAnim.snapTo(startDragFrac)
-      liveDragFraction = null
-      dragFractionAnim.animateTo(
-        targetValue = 0f,
-        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
-      )
-      dragFractionJob = null
-    }
+    heroRectAnim.animateWithValueVelocity(
+      from = startHero,
+      to = restingHero,
+      spec = HeroSnapBackSpring,
+      initialVelocity = rectVel,
+    )
+    containerRectAnim.animateWithValueVelocity(
+      from = startContainer,
+      to = screenRect,
+      spec = HeroSnapBackSpring,
+      initialVelocity = rectVel,
+    )
+    dragFractionAnim.animate(
+      from = startDragFrac,
+      to = 0f,
+      spec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+    )
 
-    containerJob?.cancel()
-    containerJob = scope.launch {
-      containerRectAnim.snapTo(startContainer)
-      liveContainerRect = null
-      containerRectAnim.animateTo(
-        targetValue = screenRect,
-        animationSpec = HeroSnapBackSpring,
-        initialVelocity = rectVel,
-      )
-      containerJob = null
-    }
-
-    heroJob?.cancel()
-    heroJob = scope.launch {
-      heroRectAnim.snapTo(startHero)
-      liveHeroRect = null
-      heroRectAnim.animateTo(
-        targetValue = restingHero,
-        animationSpec = HeroSnapBackSpring,
-        initialVelocity = rectVel,
-      )
+    runFrameLoop {
       if (phase == VisitPhase.SnappingBack) {
-        cancelJobs()
-        liveHeroRect = null
-        liveContainerRect = null
-        liveDragFraction = null
-        dragOffset = Offset.Zero
-        phase = VisitPhase.Resting
+        resetToResting()
       }
     }
   }
@@ -725,33 +732,29 @@ class DetailVisitController(
     targetAnchorTopLeft = targetCell.topLeft
     targetScrollDelta = Offset.Zero
 
-    liveHeroRect = startHeroRect
-    liveContainerRect = containerStart
-    liveDragFraction = null
+    heroRectState = startHeroRect
+    containerRectState = containerStart
+    dragFractionState = 0f
 
     val vx = velocity.x.coerceIn(-maxVelocityPxPerSec, maxVelocityPxPerSec)
     val vy = velocity.y.coerceIn(-maxVelocityPxPerSec, maxVelocityPxPerSec)
     val rectVel = Rect(vx, vy, vx, vy)
 
-    containerJob = scope.launch {
-      containerRectAnim.snapTo(containerStart)
-      liveContainerRect = null
-      containerRectAnim.animateTo(
-        targetValue = targetCell,
-        animationSpec = HeroCloseSpring,
-        initialVelocity = rectVel,
-      )
-      containerJob = null
-    }
+    heroRectAnim.animateWithValueVelocity(
+      from = startHeroRect,
+      to = targetCell,
+      spec = HeroCloseSpring,
+      initialVelocity = rectVel,
+    )
+    containerRectAnim.animateWithValueVelocity(
+      from = containerStart,
+      to = targetCell,
+      spec = HeroCloseSpring,
+      initialVelocity = rectVel,
+    )
+    dragFractionAnim.snapTo(0f)
 
-    heroJob = scope.launch {
-      heroRectAnim.snapTo(startHeroRect)
-      liveHeroRect = null
-      heroRectAnim.animateTo(
-        targetValue = targetCell,
-        animationSpec = HeroCloseSpring,
-        initialVelocity = rectVel,
-      )
+    runFrameLoop {
       cancelJobs()
       onClosed()
     }
@@ -762,12 +765,8 @@ class DetailVisitController(
   }
 
   private fun cancelJobs() {
-    heroJob?.cancel()
-    heroJob = null
-    containerJob?.cancel()
-    containerJob = null
-    dragFractionJob?.cancel()
-    dragFractionJob = null
+    frameJob?.cancel()
+    frameJob = null
   }
 }
 
