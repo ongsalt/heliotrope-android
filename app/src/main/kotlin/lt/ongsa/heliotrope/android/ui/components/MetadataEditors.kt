@@ -27,10 +27,8 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Link
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -60,6 +58,8 @@ import androidx.compose.ui.window.PopupProperties
 import lt.ongsa.heliotrope.android.domain.model.TagEntity
 import lt.ongsa.heliotrope.android.domain.model.TagNamespace
 import lt.ongsa.heliotrope.android.domain.model.TagWithCount
+import lt.ongsa.heliotrope.android.ui.theme.TactileButton
+import lt.ongsa.heliotrope.android.ui.theme.TactileIconButton
 import lt.ongsa.heliotrope.android.ui.theme.tagAccentColor
 import lt.ongsa.heliotrope.android.ui.theme.tagContainerColor
 
@@ -208,7 +208,7 @@ fun TagInputEditorSection(
         },
         trailingIcon = {
           if (inputText.isNotBlank()) {
-            IconButton(onClick = onCommitInput) {
+            TactileIconButton(onClick = onCommitInput) {
               Icon(Icons.Default.Add, contentDescription = "Add tags")
             }
           }
@@ -288,7 +288,7 @@ fun SourcesEditorSection(
       leadingIcon = { Icon(Icons.Default.Link, contentDescription = null) },
       trailingIcon = {
         if (inputText.isNotBlank()) {
-          IconButton(onClick = onAddSource) {
+          TactileIconButton(onClick = onAddSource) {
             Icon(Icons.Default.Add, contentDescription = "Add source URL")
           }
         }
@@ -299,7 +299,7 @@ fun SourcesEditorSection(
 
     if (canFetchRemote && onFetchRemote != null) {
       Spacer(Modifier.height(6.dp))
-      Button(
+      TactileButton(
         onClick = onFetchRemote,
         enabled = !isFetchingRemote,
         modifier = Modifier.fillMaxWidth(),
@@ -344,7 +344,7 @@ fun SourcesEditorSection(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
               )
-              IconButton(
+              TactileIconButton(
                 onClick = { onRemoveSource(url) },
                 modifier = Modifier.size(28.dp),
               ) {

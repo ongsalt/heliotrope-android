@@ -23,17 +23,12 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Merge
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -51,6 +46,11 @@ import lt.ongsa.heliotrope.android.data.repository.VaultRepository
 import lt.ongsa.heliotrope.android.domain.model.TagEntity
 import lt.ongsa.heliotrope.android.domain.model.TagNamespace
 import lt.ongsa.heliotrope.android.domain.util.normalizeTagName
+import lt.ongsa.heliotrope.android.ui.theme.TactileButton
+import lt.ongsa.heliotrope.android.ui.theme.TactileFilterChip
+import lt.ongsa.heliotrope.android.ui.theme.TactileIconButton
+import lt.ongsa.heliotrope.android.ui.theme.TactileOutlinedButton
+import lt.ongsa.heliotrope.android.ui.theme.TactileTextButton
 import lt.ongsa.heliotrope.android.ui.theme.tagAccentColor
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -96,7 +96,7 @@ fun TagEntityEditorDialog(
             verticalArrangement = Arrangement.spacedBy(4.dp),
           ) {
             TagNamespace.entries.forEach { ns ->
-              FilterChip(
+              TactileFilterChip(
                 selected = namespace == ns,
                 onClick = {
                   namespace = ns
@@ -142,7 +142,7 @@ fun TagEntityEditorDialog(
             modifier = Modifier.fillMaxWidth(),
             trailingIcon = {
               if (aliasInput.isNotBlank()) {
-                IconButton(onClick = { addAliasesFromInput() }) {
+                TactileIconButton(onClick = { addAliasesFromInput() }) {
                   Icon(Icons.Default.Add, contentDescription = "Add alias")
                 }
               }
@@ -201,7 +201,7 @@ fun TagEntityEditorDialog(
                 style = MaterialTheme.typography.bodySmall,
               )
               if (existing != null) {
-                Button(
+                TactileButton(
                   onClick = {
                     scope.launch {
                       repository.mergeTag(sourceTagId = existing.id, targetTagId = target.id)
@@ -234,11 +234,11 @@ fun TagEntityEditorDialog(
               modifier = Modifier.fillMaxWidth(),
               horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-              OutlinedButton(
+              TactileOutlinedButton(
                 onClick = { confirmDelete = false },
                 modifier = Modifier.weight(1f),
               ) { Text("Keep") }
-              Button(
+              TactileButton(
                 onClick = {
                   scope.launch {
                     repository.deleteTag(existing.id)
@@ -249,7 +249,7 @@ fun TagEntityEditorDialog(
               ) { Text("Confirm Delete") }
             }
           } else {
-            TextButton(onClick = { confirmDelete = true }) {
+            TactileTextButton(onClick = { confirmDelete = true }) {
               Icon(
                 Icons.Default.Delete,
                 contentDescription = null,
@@ -264,7 +264,7 @@ fun TagEntityEditorDialog(
       }
     },
     confirmButton = {
-      Button(
+      TactileButton(
         onClick = {
           addAliasesFromInput()
           scope.launch {
@@ -291,7 +291,7 @@ fun TagEntityEditorDialog(
       }
     },
     dismissButton = {
-      TextButton(onClick = onDismiss) {
+      TactileTextButton(onClick = onDismiss) {
         Text("Cancel")
       }
     },

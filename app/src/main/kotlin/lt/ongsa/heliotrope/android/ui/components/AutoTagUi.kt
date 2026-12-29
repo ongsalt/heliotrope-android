@@ -39,17 +39,14 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -75,6 +72,9 @@ import lt.ongsa.heliotrope.android.data.repository.VaultRepository
 import lt.ongsa.heliotrope.android.domain.model.TagEntity
 import lt.ongsa.heliotrope.android.domain.model.TagNamespace
 import lt.ongsa.heliotrope.android.domain.model.TagWithCount
+import lt.ongsa.heliotrope.android.ui.theme.TactileFilterChip
+import lt.ongsa.heliotrope.android.ui.theme.TactileIconButton
+import lt.ongsa.heliotrope.android.ui.theme.TactileTextButton
 import lt.ongsa.heliotrope.android.ui.theme.tagAccentColor
 import lt.ongsa.heliotrope.android.ui.theme.tagContainerColor
 
@@ -102,6 +102,8 @@ fun AutoTagSuggestionsTray(
   onBlockTag: (String) -> Unit,
   onOpenSetup: (() -> Unit)? = null,
   modifier: Modifier = Modifier,
+  idleDisabledMessage: String? = null,
+  idleDisabledShowProgress: Boolean = false,
 ) {
   val scope = rememberCoroutineScope()
   var isExpanded by remember { mutableStateOf(true) }
@@ -155,41 +157,60 @@ fun AutoTagSuggestionsTray(
         }
 
         is AutoTagJobState.Idle -> {
+          val isDisabled = idleDisabledMessage != null
           Row(
             modifier = Modifier
               .fillMaxWidth()
-              .clickable { onRunAutoTag(false) }
+              .then(if (!isDisabled) Modifier.clickable { onRunAutoTag(false) } else Modifier)
               .heightIn(min = 44.dp)
               .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
           ) {
             Box(modifier = Modifier.size(18.dp), contentAlignment = Alignment.Center) {
-              Icon(
-                imageVector = Icons.Default.AutoAwesome,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(17.dp),
-              )
+              if (isDisabled && idleDisabledShowProgress) {
+                CircularProgressIndicator(
+                  strokeWidth = 2.dp,
+                  modifier = Modifier.size(15.dp),
+                )
+              } else {
+                Icon(
+                  imageVector = Icons.Default.AutoAwesome,
+                  contentDescription = null,
+                  tint = if (isDisabled) {
+                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                  } else {
+                    MaterialTheme.colorScheme.primary
+                  },
+                  modifier = Modifier.size(17.dp),
+                )
+              }
             }
             Spacer(Modifier.width(8.dp))
             Text(
-              text = if (modelShortName != null) {
+              text = idleDisabledMessage ?: if (modelShortName != null) {
                 "Tap to suggest tags · $modelShortName"
               } else {
                 "Tap to suggest tags"
               },
               style = MaterialTheme.typography.labelMedium,
+              color = if (isDisabled) {
+                MaterialTheme.colorScheme.onSurfaceVariant
+              } else {
+                MaterialTheme.colorScheme.onSurface
+              },
               maxLines = 1,
               overflow = TextOverflow.Ellipsis,
               modifier = Modifier.weight(1f),
             )
-            Spacer(Modifier.width(8.dp))
-            Text(
-              text = "Suggest",
-              style = MaterialTheme.typography.labelMedium,
-              color = MaterialTheme.colorScheme.primary,
-              modifier = Modifier.padding(horizontal = 4.dp),
-            )
+            if (!isDisabled) {
+              Spacer(Modifier.width(8.dp))
+              Text(
+                text = "Suggest",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(horizontal = 4.dp),
+              )
+            }
           }
         }
 
@@ -326,7 +347,7 @@ fun AutoTagSuggestionsTray(
               Spacer(Modifier.width(2.dp))
             }
             if (isExpanded) {
-              IconButton(
+              TactileIconButton(
                 onClick = { showControls = !showControls },
                 modifier = Modifier.size(28.dp),
               ) {
@@ -337,7 +358,7 @@ fun AutoTagSuggestionsTray(
                   modifier = Modifier.size(16.dp),
                 )
               }
-              IconButton(
+              TactileIconButton(
                 onClick = { onRunAutoTag(true) },
                 modifier = Modifier.size(28.dp),
               ) {
@@ -349,7 +370,7 @@ fun AutoTagSuggestionsTray(
                 )
               }
             }
-            IconButton(
+            TactileIconButton(
               onClick = { isExpanded = !isExpanded },
               modifier = Modifier.size(28.dp),
             ) {
@@ -386,7 +407,7 @@ fun AutoTagSuggestionsTray(
                       fontFamily = FontFamily.Monospace,
                       color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    FilterChip(
+                    TactileFilterChip(
                       selected = vaultOnly,
                       onClick = { onVaultOnlyChange(!vaultOnly) },
                       label = { Text("Vault tags only", style = MaterialTheme.typography.labelSmall) },
@@ -705,7 +726,7 @@ private fun AutoTagSuggestionActionDialog(
           leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
           trailingIcon = {
             if (searchQuery.isNotEmpty()) {
-              IconButton(onClick = { searchQuery = "" }) {
+              TactileIconButton(onClick = { searchQuery = "" }) {
                 Icon(Icons.Default.Close, contentDescription = "Clear", modifier = Modifier.size(16.dp))
               }
             }
@@ -764,13 +785,13 @@ private fun AutoTagSuggestionActionDialog(
           modifier = Modifier.fillMaxWidth(),
           horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-          TextButton(
+          TactileTextButton(
             onClick = onDismissForImage,
             modifier = Modifier.weight(1f),
           ) {
             Text("Dismiss")
           }
-          TextButton(
+          TactileTextButton(
             onClick = onNeverSuggest,
             modifier = Modifier.weight(1f),
           ) {
@@ -787,7 +808,7 @@ private fun AutoTagSuggestionActionDialog(
       }
     },
     confirmButton = {
-      TextButton(onClick = onDismiss) {
+      TactileTextButton(onClick = onDismiss) {
         Text("Close")
       }
     },

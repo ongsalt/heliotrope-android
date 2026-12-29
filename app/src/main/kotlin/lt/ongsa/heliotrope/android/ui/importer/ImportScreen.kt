@@ -31,24 +31,19 @@ import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -94,6 +89,11 @@ import lt.ongsa.heliotrope.android.ui.components.AutoTagSuggestionsTray
 import lt.ongsa.heliotrope.android.ui.components.HeliotropeTopAppBar
 import lt.ongsa.heliotrope.android.ui.components.SourcesEditorSection
 import lt.ongsa.heliotrope.android.ui.detail.FullscreenZoomableImage
+import lt.ongsa.heliotrope.android.ui.theme.TactileButton
+import lt.ongsa.heliotrope.android.ui.theme.TactileIconButton
+import lt.ongsa.heliotrope.android.ui.theme.TactileOutlinedButton
+import lt.ongsa.heliotrope.android.ui.theme.TactileSegmentedButton
+import lt.ongsa.heliotrope.android.ui.theme.TactileTextButton
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -725,7 +725,7 @@ fun ImportScreen(
           actions = {
             if (session.items.isNotEmpty()) {
               Box {
-                IconButton(onClick = { showAddMenu = true }) {
+                TactileIconButton(onClick = { showAddMenu = true }) {
                   Icon(Icons.Default.Add, contentDescription = "Add more images")
                 }
                 DropdownMenu(
@@ -773,9 +773,9 @@ fun ImportScreen(
               else -> "Select an image to save"
             }
 
-            Button(
+            TactileButton(
               onClick = {
-                if (savePlan.actionableCount == 0 || isSaving || isStaging) return@Button
+                if (savePlan.actionableCount == 0 || isSaving || isStaging) return@TactileButton
                 val pendingTagRaw = tagInput
                 val pendingSourceRaw = sourceInput
                 tagInput = ""
@@ -901,7 +901,7 @@ fun ImportScreen(
               modifier = Modifier.fillMaxWidth(),
               horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-              OutlinedButton(
+              TactileOutlinedButton(
                 onClick = ::launchPhotoPicker,
                 modifier = Modifier.weight(1f),
               ) {
@@ -909,7 +909,7 @@ fun ImportScreen(
                 Spacer(Modifier.width(6.dp))
                 Text("Photos")
               }
-              OutlinedButton(
+              TactileOutlinedButton(
                 onClick = ::launchRawFilePicker,
                 modifier = Modifier.weight(1f),
               ) {
@@ -1028,14 +1028,14 @@ fun ImportScreen(
 
             // Scope switcher: This image (#N) | All selected (K)
             SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-              SegmentedButton(
+              TactileSegmentedButton(
                 selected = session.batchScope == ImportEditScope.PER_IMAGE,
                 onClick = { session = session.copy(batchScope = ImportEditScope.PER_IMAGE) },
                 shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
               ) {
                 Text("This image (#${session.clampedActiveIndex + 1})", style = MaterialTheme.typography.labelMedium)
               }
-              SegmentedButton(
+              TactileSegmentedButton(
                 selected = session.batchScope == ImportEditScope.ALL_SELECTED,
                 onClick = { session = session.copy(batchScope = ImportEditScope.ALL_SELECTED) },
                 shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
@@ -1131,6 +1131,11 @@ fun ImportScreen(
 
             if (activeTagger != null || showAutoTagBanner) {
               val activeRuntimeStatus = activeTagger?.runtimeStatus?.collectAsState()?.value
+              val idleDisabledMessage = when (activeItem.media) {
+                is StagedMediaState.Downloading -> "Waiting for image to load..."
+                is StagedMediaState.Failed -> "Image unavailable for auto-tagging"
+                is StagedMediaState.Ready -> null
+              }
               AutoTagSuggestionsTray(
                 jobState = itemJobState,
                 modelShortName = activeTagger?.shortName,
@@ -1139,6 +1144,8 @@ fun ImportScreen(
                 threshold = itemThreshold,
                 vaultOnly = activeItem.autoTagVaultOnly,
                 repository = repository,
+                idleDisabledMessage = idleDisabledMessage,
+                idleDisabledShowProgress = activeItem.media is StagedMediaState.Downloading,
                 onThresholdChange = { next ->
                   session = updateItemAutoTag(session, activeItem.id) {
                     it.copy(autoTagThresholdOverride = next)
@@ -1190,6 +1197,7 @@ fun ImportScreen(
             }
           } else if (activeScope == ImportEditScope.ALL_SELECTED && activeTagger != null) {
             val selectedItems = session.items.filter { it.selected && it.readyMedia != null }
+            val downloadingSelectedCount = session.items.count { it.selected && it.media is StagedMediaState.Downloading }
             val readyItems = selectedItems.filter {
               (it.autoTagState as? AutoTagJobState.Ready)?.predictionSet?.modelId == activeTagger.modelId
             }
@@ -1211,13 +1219,17 @@ fun ImportScreen(
                     style = MaterialTheme.typography.labelMedium,
                   )
                   Text(
-                    text = "${readyItems.size}/${selectedItems.size} selected tagged",
+                    text = if (selectedItems.isEmpty() && downloadingSelectedCount > 0) {
+                      "Waiting for $downloadingSelectedCount image${if (downloadingSelectedCount == 1) "" else "s"} to load..."
+                    } else {
+                      "${readyItems.size}/${selectedItems.size} selected tagged"
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                   )
                 }
                 if (readyItems.size < selectedItems.size) {
-                  TextButton(
+                  TactileTextButton(
                     onClick = {
                       selectedItems.forEachIndexed { idx, it ->
                         triggerAutoTagForItem(it, priority = 10 + idx, forceRefresh = false)
@@ -1228,7 +1240,7 @@ fun ImportScreen(
                   }
                 }
                 if (readyItems.isNotEmpty()) {
-                  TextButton(
+                  TactileTextButton(
                     onClick = {
                       var updated = session
                       for (item in readyItems) {
@@ -1341,7 +1353,7 @@ fun ImportScreen(
           Text(msg)
         },
         confirmButton = {
-          TextButton(
+          TactileTextButton(
             onClick = {
               showDiscardDialog = false
               onBack()
@@ -1351,7 +1363,7 @@ fun ImportScreen(
           }
         },
         dismissButton = {
-          TextButton(onClick = { showDiscardDialog = false }) {
+          TactileTextButton(onClick = { showDiscardDialog = false }) {
             Text("Keep editing")
           }
         },

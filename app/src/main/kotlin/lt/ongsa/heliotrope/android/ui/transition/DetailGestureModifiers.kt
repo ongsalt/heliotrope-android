@@ -65,14 +65,16 @@ fun DetailViewPredictiveBackEffect(
 
       override fun onEdgeBackCommit(velocity: Velocity, lastSwipeEdge: Int) {
         if (visitController != null) {
-          visitController.startClosing(velocity = velocity, onClosed = onClosed)
+          val visualVelocity = Velocity(velocity.x * 0.9f, velocity.y * 0.85f)
+          visitController.startClosing(velocity = visualVelocity, onClosed = onClosed)
         } else {
           onClosed()
         }
       }
 
       override fun onEdgeBackCancel(velocity: Velocity) {
-        visitController?.cancelDrag(velocity = velocity)
+        val visualVelocity = Velocity(velocity.x * 0.9f, velocity.y * 0.85f)
+        visitController?.cancelDrag(velocity = visualVelocity)
       }
 
       override fun onNonEdgeBack() {

@@ -8,13 +8,20 @@ import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SingleChoiceSegmentedButtonRowScope
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.takeOrElse
 import androidx.compose.ui.layout.Measurable
@@ -222,9 +229,11 @@ private class PressScaleFeedbackNode(
       placeable.placeWithLayer(0, 0) {
         val p = pressProgress.value
         if (p > 0.0005f) {
-          val s = lerp(1f, pressedScale, p)
-          scaleX = s
-          scaleY = s
+          if (pressedScale != 1f) {
+            val s = lerp(1f, pressedScale, p)
+            scaleX = s
+            scaleY = s
+          }
           if (pressedAlpha < 1f) {
             alpha = lerp(1f, pressedAlpha, p)
           }
@@ -267,5 +276,106 @@ fun TactileTextButton(
     enabled = enabled,
     interactionSource = interactionSource,
     content = content,
+  )
+}
+
+/**
+ * Drop-in filled `Button` with pure-Compose scale press feedback (zero `RippleDrawable`).
+ * Keeps `pressedAlpha = 1f` so elevated button shadows are never clipped by an offscreen layer.
+ */
+@Composable
+fun TactileButton(
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+  enabled: Boolean = true,
+  content: @Composable RowScope.() -> Unit,
+) {
+  val interactionSource = remember { MutableInteractionSource() }
+  Button(
+    onClick = onClick,
+    modifier = modifier.pressScaleFeedback(
+      interactionSource = interactionSource,
+      pressedScale = 0.96f,
+      pressedAlpha = 1f,
+    ),
+    enabled = enabled,
+    interactionSource = interactionSource,
+    content = content,
+  )
+}
+
+/** Drop-in `OutlinedButton` with pure-Compose scale/alpha press feedback (zero `RippleDrawable`). */
+@Composable
+fun TactileOutlinedButton(
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+  enabled: Boolean = true,
+  content: @Composable RowScope.() -> Unit,
+) {
+  val interactionSource = remember { MutableInteractionSource() }
+  OutlinedButton(
+    onClick = onClick,
+    modifier = modifier.pressScaleFeedback(
+      interactionSource = interactionSource,
+      pressedScale = 0.96f,
+      pressedAlpha = 0.84f,
+    ),
+    enabled = enabled,
+    interactionSource = interactionSource,
+    content = content,
+  )
+}
+
+/** Drop-in `FilterChip` with pure-Compose scale/alpha press feedback (zero `RippleDrawable`). */
+@Composable
+fun TactileFilterChip(
+  selected: Boolean,
+  onClick: () -> Unit,
+  label: @Composable () -> Unit,
+  modifier: Modifier = Modifier,
+  enabled: Boolean = true,
+) {
+  val interactionSource = remember { MutableInteractionSource() }
+  FilterChip(
+    selected = selected,
+    onClick = onClick,
+    label = label,
+    modifier = modifier.pressScaleFeedback(
+      interactionSource = interactionSource,
+      pressedScale = 0.95f,
+      pressedAlpha = 0.86f,
+    ),
+    enabled = enabled,
+    interactionSource = interactionSource,
+  )
+}
+
+/**
+ * Drop-in `SegmentedButton` with pure-Compose press dim feedback (zero `RippleDrawable`).
+ * Keeps `pressedScale = 1f` so joined segment borders remain aligned.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SingleChoiceSegmentedButtonRowScope.TactileSegmentedButton(
+  selected: Boolean,
+  onClick: () -> Unit,
+  shape: Shape,
+  modifier: Modifier = Modifier,
+  enabled: Boolean = true,
+  label: @Composable () -> Unit,
+) {
+  val interactionSource = remember { MutableInteractionSource() }
+  SegmentedButton(
+    selected = selected,
+    onClick = onClick,
+    shape = shape,
+    modifier = modifier.pressScaleFeedback(
+      interactionSource = interactionSource,
+      pressedScale = 1f,
+      pressedAlpha = 0.76f,
+    ),
+    enabled = enabled,
+    interactionSource = interactionSource,
+    label = label,
   )
 }

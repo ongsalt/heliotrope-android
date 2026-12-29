@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -41,6 +40,7 @@ import lt.ongsa.heliotrope.android.ui.importer.IncomingSharePayload
 import lt.ongsa.heliotrope.android.ui.settings.AutoTagSettingsScreen
 import lt.ongsa.heliotrope.android.ui.settings.SettingsScreen
 import lt.ongsa.heliotrope.android.ui.tags.TagsScreen
+import lt.ongsa.heliotrope.android.ui.theme.TactileTextButton
 import lt.ongsa.heliotrope.android.ui.transition.DetailVisitController
 import lt.ongsa.heliotrope.android.ui.transition.GalleryCellRegistry
 import lt.ongsa.heliotrope.android.ui.transition.LocalDetailVisitController
@@ -356,7 +356,7 @@ fun MainNavigation(
             )
           },
           confirmButton = {
-            TextButton(
+            TactileTextButton(
               onClick = {
                 appendedShareForImport = incoming
                 shareConflictPayload = null
@@ -366,7 +366,7 @@ fun MainNavigation(
             }
           },
           dismissButton = {
-            TextButton(
+            TactileTextButton(
               onClick = {
                 shareConflictPayload = null
                 startFreshImport(incoming)
@@ -427,7 +427,7 @@ private fun GalleryLayerHost(
   val dismissThresholdPx = with(density) { 220.dp.toPx() }
   val edgeGuardPx = with(density) { 28.dp.toPx() }
   val minDragCornerPx = with(density) { 28.dp.toPx() }
-  val maxVelocityPxPerSec = with(density) { 2800.dp.toPx() }
+  val maxVelocityPxPerSec = with(density) { 4000.dp.toPx() }
 
   val revision by app.vaultRepository.revision.collectAsState()
   var activeFilters by remember { mutableStateOf(initialFilters) }
@@ -481,6 +481,10 @@ private fun GalleryLayerHost(
         externalSnackbar = externalSnackbar,
         onConsumeExternalSnackbar = onConsumeExternalSnackbar,
         onOpenPost = { queryPosts, initialIndex ->
+          // Ignore extra taps while another detail visit is already opening or interactive.
+          // Closing visits (!isInteractive) stay pass-through so users can open the next post
+          // or catch a closing post mid-air immediately.
+          if (detailVisits.any { it.controller.isInteractive }) return@GalleryScreen
           focusManager.clearFocus(force = true)
           keyboardController?.hide()
           val post = queryPosts.getOrNull(initialIndex) ?: return@GalleryScreen

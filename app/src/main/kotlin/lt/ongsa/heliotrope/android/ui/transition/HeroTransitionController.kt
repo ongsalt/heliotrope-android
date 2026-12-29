@@ -385,10 +385,6 @@ class DetailVisitController(
   private var targetAnchorTopLeft: Offset? = null
   private var targetScrollDelta by mutableStateOf(Offset.Zero)
 
-  // Real 4D per-edge rect velocity trackers during drag/predictive-back (captures both 2D
-  // translation and shrink-scale edge velocities, matching caif's BoundsVelocityTracker).
-  private val heroDragTracker = BoundsVelocityTracker()
-  private val containerDragTracker = BoundsVelocityTracker()
   private var lastMotionNanos: Long? = null
 
   private var dragOffset = Offset.Zero
@@ -696,8 +692,6 @@ class DetailVisitController(
     cancelJobs()
     targetAnchorTopLeft = null
     targetScrollDelta = Offset.Zero
-    heroDragTracker.reset()
-    containerDragTracker.reset()
     lastMotionNanos = null
 
     dragOffset = initialOffset
@@ -722,8 +716,6 @@ class DetailVisitController(
       cancelJobs()
       targetAnchorTopLeft = null
       targetScrollDelta = Offset.Zero
-      heroDragTracker.reset()
-      containerDragTracker.reset()
       lastMotionNanos = null
       phase = VisitPhase.Dragging
     }
@@ -756,10 +748,7 @@ class DetailVisitController(
     } else {
       nextHero
     }
-    val nowNanos = System.nanoTime()
-    heroDragTracker.add(nowNanos, nextHero)
-    containerDragTracker.add(nowNanos, nextContainer)
-    lastMotionNanos = nowNanos
+    lastMotionNanos = System.nanoTime()
 
     heroRectAnim.snapTo(nextHero)
     containerRectAnim.snapTo(nextContainer)
@@ -781,15 +770,14 @@ class DetailVisitController(
   private fun resolveHandoffVelocity(
     fromPhase: VisitPhase,
     pointerVelocity: Velocity,
-    tracker: BoundsVelocityTracker,
     anim: SpecAnimation<Rect, *>,
   ): Rect {
+    // From active drag / predictive back, apply pure 2D finger translation velocity identically to
+    // all 4 edges of BOTH hero and container rects. Using per-edge shrink velocities from the
+    // drag-scale curve injects huge opposing d(scale)/dt terms on fast pull-downs (clamping top,
+    // halving hero.bottom, and decoupling container from hero). Pure Rect(vx, vy, vx, vy) keeps
+    // H(t) - C(t) invariant to fling speed while preserving full 2D fling arc on the hero image.
     if (fromPhase == VisitPhase.Dragging) {
-      val tracked = tracker.velocityRect(
-        nowNanos = System.nanoTime(),
-        maxSpeedPxPerSec = maxVelocityPxPerSec,
-      )
-      if (tracked != Rect.Zero) return tracked
       val vx = pointerVelocity.x.coerceIn(-maxVelocityPxPerSec, maxVelocityPxPerSec)
       val vy = pointerVelocity.y.coerceIn(-maxVelocityPxPerSec, maxVelocityPxPerSec)
       return Rect(vx, vy, vx, vy)
@@ -808,6 +796,13 @@ class DetailVisitController(
     return Rect(vx, vy, vx, vy)
   }
 
+  private fun freshHandoffStartNanos(velocity: Rect): Long? {
+    if (velocity == Rect.Zero) return null
+    val recorded = lastMotionNanos ?: return null
+    val ageNanos = System.nanoTime() - recorded
+    return if (ageNanos in 1L..MAX_HANDOFF_START_AGE_NANOS) recorded else null
+  }
+
   fun cancelDrag(velocity: Velocity = Velocity.Zero) {
     if (phase != VisitPhase.Dragging) return
     val restingHero = detailBoundsBySha[activeSha]
@@ -822,9 +817,9 @@ class DetailVisitController(
       return
     }
 
-    val heroVel = resolveHandoffVelocity(VisitPhase.Dragging, velocity, heroDragTracker, heroRectAnim)
-    val containerVel = resolveHandoffVelocity(VisitPhase.Dragging, velocity, containerDragTracker, containerRectAnim)
-    val handoffStartNanos = if (heroVel != Rect.Zero) lastMotionNanos else null
+    val heroVel = resolveHandoffVelocity(VisitPhase.Dragging, velocity, heroRectAnim)
+    val containerVel = resolveHandoffVelocity(VisitPhase.Dragging, velocity, containerRectAnim)
+    val handoffStartNanos = freshHandoffStartNanos(heroVel)
 
     phase = VisitPhase.SnappingBack
     heroRectState = startHero
@@ -881,9 +876,9 @@ class DetailVisitController(
     val startContainerRect = containerClipRect ?: screenRect
     val startCorners = containerCornerRadiiPx
     val startScrimAlpha = if (fromPhase == VisitPhase.Resting) MAX_BACKDROP_SCRIM_ALPHA else backdropScrimAlpha
-    val heroVel = resolveHandoffVelocity(fromPhase, velocity, heroDragTracker, heroRectAnim)
-    val containerVel = resolveHandoffVelocity(fromPhase, velocity, containerDragTracker, containerRectAnim)
-    val handoffStartNanos = if (heroVel != Rect.Zero) lastMotionNanos else null
+    val heroVel = resolveHandoffVelocity(fromPhase, velocity, heroRectAnim)
+    val containerVel = resolveHandoffVelocity(fromPhase, velocity, containerRectAnim)
+    val handoffStartNanos = freshHandoffStartNanos(heroVel)
 
     cancelJobs()
     phase = VisitPhase.Closing
@@ -945,6 +940,7 @@ class DetailVisitController(
 }
 
 private const val MAX_BACKDROP_SCRIM_ALPHA = 0.18f
+private const val MAX_HANDOFF_START_AGE_NANOS = 32_000_000L
 
 private fun scaleAndTranslateRect(
   rect: Rect,

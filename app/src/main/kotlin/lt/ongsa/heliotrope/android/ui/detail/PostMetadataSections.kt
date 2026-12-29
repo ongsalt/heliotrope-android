@@ -18,7 +18,6 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -53,6 +52,7 @@ import lt.ongsa.heliotrope.android.ui.components.AutoTagSuggestionsTray
 import lt.ongsa.heliotrope.android.ui.components.BooruTagChip
 import lt.ongsa.heliotrope.android.ui.components.SourcesEditorSection
 import lt.ongsa.heliotrope.android.ui.components.TagEditorSection
+import lt.ongsa.heliotrope.android.ui.theme.TactileIconButton
 import lt.ongsa.heliotrope.android.ui.components.copyToClipboard
 import lt.ongsa.heliotrope.android.ui.components.formatByteSize
 import lt.ongsa.heliotrope.android.ui.components.formatImportMethod
@@ -140,7 +140,7 @@ fun PostMetadataView(
               overflow = TextOverflow.Ellipsis,
               modifier = Modifier.weight(1f),
             )
-            IconButton(
+            TactileIconButton(
               onClick = { copyToClipboard(context, "Source URL", url) },
               modifier = Modifier.size(28.dp),
             ) {
@@ -363,7 +363,7 @@ fun PostTechnicalMetadataCard(post: PostDetail) {
           modifier = Modifier.fillMaxWidth(),
         ) {
           MetaLine("SHA-256", post.sha256, modifier = Modifier.weight(1f))
-          IconButton(
+          TactileIconButton(
             onClick = { copyToClipboard(context, "SHA-256", post.sha256) },
             modifier = Modifier.size(28.dp),
           ) {

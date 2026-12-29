@@ -24,10 +24,8 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -52,6 +50,8 @@ import lt.ongsa.heliotrope.android.domain.model.TagEntity
 import lt.ongsa.heliotrope.android.domain.model.TagNamespace
 import lt.ongsa.heliotrope.android.domain.model.TagWithCount
 import lt.ongsa.heliotrope.android.ui.components.HeliotropeTopAppBar
+import lt.ongsa.heliotrope.android.ui.theme.TactileFilterChip
+import lt.ongsa.heliotrope.android.ui.theme.TactileIconButton
 import lt.ongsa.heliotrope.android.ui.theme.tagAccentColor
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -99,7 +99,7 @@ fun TagsScreen(
         scrollBehavior = scrollBehavior,
         onBack = onBack,
         actions = {
-          IconButton(
+          TactileIconButton(
             onClick = {
               editingTag = null
               showEditor = true
@@ -127,7 +127,7 @@ fun TagsScreen(
         leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
         trailingIcon = {
           if (filterText.isNotEmpty()) {
-            IconButton(onClick = { filterText = "" }) {
+            TactileIconButton(onClick = { filterText = "" }) {
               Icon(Icons.Default.Close, contentDescription = "Clear")
             }
           }
@@ -141,13 +141,13 @@ fun TagsScreen(
           .padding(horizontal = 12.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
       ) {
-        FilterChip(
+        TactileFilterChip(
           selected = selectedNamespace == null,
           onClick = { selectedNamespace = null },
           label = { Text("All") },
         )
         TagNamespace.entries.forEach { ns ->
-          FilterChip(
+          TactileFilterChip(
             selected = selectedNamespace == ns,
             onClick = { selectedNamespace = if (selectedNamespace == ns) null else ns },
             label = {
@@ -218,7 +218,7 @@ fun TagsScreen(
                 fontFamily = FontFamily.Monospace,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
-              IconButton(
+              TactileIconButton(
                 onClick = {
                   editingTag = item.tag
                   showEditor = true

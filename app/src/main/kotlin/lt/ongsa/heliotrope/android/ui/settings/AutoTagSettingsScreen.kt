@@ -31,23 +31,18 @@ import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -79,6 +74,11 @@ import lt.ongsa.heliotrope.android.ui.components.SettingsRow
 import lt.ongsa.heliotrope.android.ui.components.SettingsSection
 import lt.ongsa.heliotrope.android.ui.components.SettingsSectionDivider
 import lt.ongsa.heliotrope.android.ui.components.formatByteSize
+import lt.ongsa.heliotrope.android.ui.theme.TactileButton
+import lt.ongsa.heliotrope.android.ui.theme.TactileIconButton
+import lt.ongsa.heliotrope.android.ui.theme.TactileOutlinedButton
+import lt.ongsa.heliotrope.android.ui.theme.TactileSegmentedButton
+import lt.ongsa.heliotrope.android.ui.theme.TactileTextButton
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -239,7 +239,7 @@ fun AutoTagSettingsScreen(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
           ) {
-            Button(
+            TactileButton(
               onClick = { folderPicker.launch(null) },
               enabled = !isImporting,
               modifier = Modifier.weight(1f),
@@ -248,7 +248,7 @@ fun AutoTagSettingsScreen(
               Spacer(Modifier.width(6.dp))
               Text("Import Folder", style = MaterialTheme.typography.labelMedium)
             }
-            OutlinedButton(
+            TactileOutlinedButton(
               onClick = {
                 zipPicker.launch(
                   arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"),
@@ -303,7 +303,7 @@ fun AutoTagSettingsScreen(
               color = MaterialTheme.colorScheme.onSurfaceVariant,
               modifier = Modifier.weight(1f),
             )
-            TextButton(
+            TactileTextButton(
               enabled = !isImporting,
               onClick = {
                 importError = null
@@ -355,7 +355,7 @@ fun AutoTagSettingsScreen(
             Text("GPU priority", style = MaterialTheme.typography.bodyMedium)
             SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
               LiteRtGpuPriority.entries.forEachIndexed { idx, priority ->
-                SegmentedButton(
+                TactileSegmentedButton(
                   selected = settings.gpuPriority == priority,
                   onClick = { autoTagManager.setGpuPriority(priority) },
                   shape = SegmentedButtonDefaults.itemShape(
@@ -398,7 +398,7 @@ fun AutoTagSettingsScreen(
           Text("Auto-tag mode", style = MaterialTheme.typography.bodyMedium)
           SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
             AutoTagMode.entries.forEachIndexed { idx, mode ->
-              SegmentedButton(
+              TactileSegmentedButton(
                 selected = settings.mode == mode,
                 onClick = { prefs.setMode(mode) },
                 shape = SegmentedButtonDefaults.itemShape(index = idx, count = AutoTagMode.entries.size),
@@ -540,7 +540,7 @@ fun AutoTagSettingsScreen(
             placeholder = { Text("e.g. 1girl, solo, highres", style = MaterialTheme.typography.bodySmall) },
             trailingIcon = {
               if (blockInput.isNotBlank()) {
-                IconButton(onClick = ::commitBlockTag) {
+                TactileIconButton(onClick = ::commitBlockTag) {
                   Icon(Icons.Default.Add, contentDescription = "Block tag")
                 }
               }
@@ -613,7 +613,7 @@ fun AutoTagSettingsScreen(
               color = MaterialTheme.colorScheme.primary,
             )
           }
-          OutlinedButton(
+          TactileOutlinedButton(
             onClick = {
               val removed = autoTagManager.predictionCache.clearAll()
               cacheStats = autoTagManager.predictionCache.stats()
@@ -658,7 +658,7 @@ private fun ModelRadioRow(
     },
     trailing = onDelete?.let { delete ->
       {
-        IconButton(onClick = delete) {
+        TactileIconButton(onClick = delete) {
           Icon(
             imageVector = Icons.Default.DeleteOutline,
             contentDescription = "Remove $title",

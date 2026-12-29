@@ -42,15 +42,11 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -77,6 +73,10 @@ import lt.ongsa.heliotrope.android.ui.components.LocalFileImage
 import lt.ongsa.heliotrope.android.ui.components.LocalThumbnailImage
 import lt.ongsa.heliotrope.android.ui.components.TagInputEditorSection
 import lt.ongsa.heliotrope.android.ui.components.formatByteSize
+import lt.ongsa.heliotrope.android.ui.theme.TactileIconButton
+import lt.ongsa.heliotrope.android.ui.theme.TactileOutlinedButton
+import lt.ongsa.heliotrope.android.ui.theme.TactileSegmentedButton
+import lt.ongsa.heliotrope.android.ui.theme.TactileTextButton
 import lt.ongsa.heliotrope.android.ui.theme.TagMetaColor
 import lt.ongsa.heliotrope.android.ui.theme.tagAccentColor
 import lt.ongsa.heliotrope.android.ui.theme.tagContainerColor
@@ -151,7 +151,7 @@ fun ImportHeroPreviewCard(
               maxLines = 2,
               overflow = TextOverflow.Ellipsis,
             )
-            OutlinedButton(onClick = onRetryDownload) {
+            TactileOutlinedButton(onClick = onRetryDownload) {
               Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
               Spacer(Modifier.width(6.dp))
               Text("Retry download")
@@ -246,34 +246,44 @@ fun ImportHeroPreviewCard(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
       ) {
         if (ready != null) {
-          IconButton(
+          TactileIconButton(
             onClick = { onInspectFullscreen(ready.localFile) },
-            modifier = Modifier
-              .size(30.dp)
-              .clip(CircleShape)
-              .background(Color.Black.copy(alpha = 0.65f)),
+            modifier = Modifier.size(30.dp),
           ) {
-            Icon(
-              imageVector = Icons.Default.Fullscreen,
-              contentDescription = "Inspect fullscreen",
-              tint = Color.White,
-              modifier = Modifier.size(18.dp),
-            )
+            Box(
+              modifier = Modifier
+                .fillMaxSize()
+                .clip(CircleShape)
+                .background(Color.Black.copy(alpha = 0.65f)),
+              contentAlignment = Alignment.Center,
+            ) {
+              Icon(
+                imageVector = Icons.Default.Fullscreen,
+                contentDescription = "Inspect fullscreen",
+                tint = Color.White,
+                modifier = Modifier.size(18.dp),
+              )
+            }
           }
         }
-        IconButton(
+        TactileIconButton(
           onClick = onRemove,
-          modifier = Modifier
-            .size(30.dp)
-            .clip(CircleShape)
-            .background(Color.Black.copy(alpha = 0.65f)),
+          modifier = Modifier.size(30.dp),
         ) {
-          Icon(
-            imageVector = Icons.Default.Close,
-            contentDescription = "Remove image",
-            tint = Color.White,
-            modifier = Modifier.size(16.dp),
-          )
+          Box(
+            modifier = Modifier
+              .fillMaxSize()
+              .clip(CircleShape)
+              .background(Color.Black.copy(alpha = 0.65f)),
+            contentAlignment = Alignment.Center,
+          ) {
+            Icon(
+              imageVector = Icons.Default.Close,
+              contentDescription = "Remove image",
+              tint = Color.White,
+              modifier = Modifier.size(16.dp),
+            )
+          }
         }
       }
 
@@ -574,20 +584,20 @@ fun DuplicateResolutionCard(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
         }
-        TextButton(onClick = onOpenDiff) {
+        TactileTextButton(onClick = onOpenDiff) {
           Text("Compare", style = MaterialTheme.typography.labelMedium)
         }
       }
 
       SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-        SegmentedButton(
+        TactileSegmentedButton(
           selected = action == ImportDuplicateAction.SKIP,
           onClick = { onSelectAction(ImportDuplicateAction.SKIP) },
           shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
         ) {
           Text("Skip", style = MaterialTheme.typography.labelMedium)
         }
-        SegmentedButton(
+        TactileSegmentedButton(
           selected = action == ImportDuplicateAction.MERGE_METADATA,
           onClick = { onSelectAction(ImportDuplicateAction.MERGE_METADATA) },
           shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
@@ -685,7 +695,7 @@ fun DuplicateDiffDialog(
       }
     },
     confirmButton = {
-      TextButton(onClick = onDismiss) {
+      TactileTextButton(onClick = onDismiss) {
         Text("Close")
       }
     },
@@ -723,7 +733,7 @@ fun AltTextBanner(
       }
       if (!alreadyInNote) {
         Spacer(Modifier.width(8.dp))
-        TextButton(onClick = onAddToNote) {
+        TactileTextButton(onClick = onAddToNote) {
           Text("Add to note", style = MaterialTheme.typography.labelSmall)
         }
       }
@@ -773,7 +783,7 @@ fun AutoTagSetupBanner(
         tint = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.size(18.dp),
       )
-      IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
+      TactileIconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
         Icon(
           imageVector = Icons.Default.Close,
           contentDescription = "Dismiss",

@@ -20,7 +20,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
@@ -48,6 +47,7 @@ import lt.ongsa.heliotrope.android.ui.components.SettingsRow
 import lt.ongsa.heliotrope.android.ui.components.SettingsSection
 import lt.ongsa.heliotrope.android.ui.components.SettingsSectionDivider
 import lt.ongsa.heliotrope.android.ui.components.formatByteSize
+import lt.ongsa.heliotrope.android.ui.theme.TactileSegmentedButton
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -159,14 +159,14 @@ fun SettingsScreen(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
           SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-            SegmentedButton(
+            TactileSegmentedButton(
               selected = sharePostSaveAction == SharePostSaveAction.OPEN_IN_APP,
               onClick = { appPreferences.setSharePostSaveAction(SharePostSaveAction.OPEN_IN_APP) },
               shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
             ) {
               Text("Open in app", style = MaterialTheme.typography.labelMedium)
             }
-            SegmentedButton(
+            TactileSegmentedButton(
               selected = sharePostSaveAction == SharePostSaveAction.RETURN_TO_CALLER,
               onClick = { appPreferences.setSharePostSaveAction(SharePostSaveAction.RETURN_TO_CALLER) },
               shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),

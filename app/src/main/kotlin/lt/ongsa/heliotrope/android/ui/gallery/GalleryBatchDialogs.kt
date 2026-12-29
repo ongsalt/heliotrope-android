@@ -28,13 +28,11 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -75,6 +73,8 @@ import lt.ongsa.heliotrope.android.ui.components.AutoTagSuggestionChip
 import lt.ongsa.heliotrope.android.ui.components.ConfidenceSlider
 import lt.ongsa.heliotrope.android.ui.components.TagEditorSection
 import lt.ongsa.heliotrope.android.ui.components.dashedPillBorder
+import lt.ongsa.heliotrope.android.ui.theme.TactileIconButton
+import lt.ongsa.heliotrope.android.ui.theme.TactileTextButton
 import lt.ongsa.heliotrope.android.ui.theme.tagAccentColor
 import lt.ongsa.heliotrope.android.ui.theme.tagContainerColor
 
@@ -345,7 +345,7 @@ fun BatchAddTagsDialog(
                 }
                 Spacer(Modifier.width(4.dp))
               }
-              TextButton(
+              TactileTextButton(
                 onClick = {
                   if (suggestEnabled) {
                     analyzeJob?.cancel()
@@ -382,7 +382,7 @@ fun BatchAddTagsDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f),
                   )
-                  TextButton(
+                  TactileTextButton(
                     onClick = {
                       analyzeJob?.cancel()
                       isAnalyzing = false
@@ -425,7 +425,7 @@ fun BatchAddTagsDialog(
               }
 
               if (!isAnalyzing && uncachedRemainingShas.isNotEmpty()) {
-                TextButton(
+                TactileTextButton(
                   onClick = {
                     val existingMap = LinkedHashMap<String, AutoTagPredictionSet>()
                     for (sha in selectedShas) {
@@ -451,7 +451,7 @@ fun BatchAddTagsDialog(
       }
     },
     confirmButton = {
-      TextButton(
+      TactileTextButton(
         enabled = hasInput && !isSubmitting,
         onClick = {
           isSubmitting = true
@@ -468,7 +468,7 @@ fun BatchAddTagsDialog(
       }
     },
     dismissButton = {
-      TextButton(enabled = !isSubmitting, onClick = onDismiss) {
+      TactileTextButton(enabled = !isSubmitting, onClick = onDismiss) {
         Text("Cancel")
       }
     },
@@ -718,7 +718,7 @@ fun BatchAutoTagDialog(
     confirmButton = {
       when {
         activeTagger == null -> {
-          TextButton(
+          TactileTextButton(
             onClick = {
               onDismiss()
               onOpenAutoTagSettings()
@@ -729,7 +729,7 @@ fun BatchAutoTagDialog(
         }
 
         step == BatchAutoTagStep.CONFIGURE -> {
-          TextButton(
+          TactileTextButton(
             onClick = {
               step = BatchAutoTagStep.RUNNING
               runProgress = 0
@@ -802,7 +802,7 @@ fun BatchAutoTagDialog(
             list.filterNot { it.stableKey in excludedTagKeys }
           }.filterValues { it.isNotEmpty() }
           val totalLinks = remainingByPost.values.sumOf { it.size }
-          TextButton(
+          TactileTextButton(
             enabled = totalLinks > 0 && !isApplying,
             onClick = {
               isApplying = true
@@ -827,7 +827,7 @@ fun BatchAutoTagDialog(
       }
     },
     dismissButton = {
-      TextButton(
+      TactileTextButton(
         enabled = !isApplying,
         onClick = {
           runJob?.cancel()
@@ -896,7 +896,7 @@ fun BatchRemoveTagsDialog(
               leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
               trailingIcon = {
                 if (filterText.isNotEmpty()) {
-                  IconButton(onClick = { filterText = "" }) {
+                  TactileIconButton(onClick = { filterText = "" }) {
                     Icon(Icons.Default.Close, contentDescription = "Clear")
                   }
                 }
@@ -982,7 +982,7 @@ fun BatchRemoveTagsDialog(
       }
     },
     confirmButton = {
-      TextButton(
+      TactileTextButton(
         enabled = markedForRemoval.isNotEmpty(),
         onClick = { onConfirm(markedForRemoval) },
       ) {
@@ -993,7 +993,7 @@ fun BatchRemoveTagsDialog(
       }
     },
     dismissButton = {
-      TextButton(onClick = onDismiss) {
+      TactileTextButton(onClick = onDismiss) {
         Text("Cancel")
       }
     },
@@ -1016,12 +1016,12 @@ fun BatchDeleteConfirmDialog(
       )
     },
     confirmButton = {
-      TextButton(onClick = onConfirm) {
+      TactileTextButton(onClick = onConfirm) {
         Text("Delete", color = MaterialTheme.colorScheme.error)
       }
     },
     dismissButton = {
-      TextButton(onClick = onDismiss) {
+      TactileTextButton(onClick = onDismiss) {
         Text("Cancel")
       }
     },

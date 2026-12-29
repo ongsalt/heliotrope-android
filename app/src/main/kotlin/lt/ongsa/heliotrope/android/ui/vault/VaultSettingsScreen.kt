@@ -22,13 +22,11 @@ import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Unarchive
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -57,6 +55,8 @@ import lt.ongsa.heliotrope.android.ui.components.HeliotropeTopAppBar
 import lt.ongsa.heliotrope.android.ui.components.LocalVaultImageCache
 import lt.ongsa.heliotrope.android.ui.components.SettingsInfoRow
 import lt.ongsa.heliotrope.android.ui.components.formatByteSize
+import lt.ongsa.heliotrope.android.ui.theme.TactileButton
+import lt.ongsa.heliotrope.android.ui.theme.TactileOutlinedButton
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -229,7 +229,7 @@ fun VaultSettingsScreen(
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Button(
+        TactileButton(
           onClick = {
             exportZipLauncher.launch("heliotrope-vault-${LocalDate.now()}.zip")
           },
@@ -240,7 +240,7 @@ fun VaultSettingsScreen(
           Spacer(Modifier.width(8.dp))
           Text("Export Vault (.zip)")
         }
-        OutlinedButton(
+        TactileOutlinedButton(
           onClick = { exportFolderLauncher.launch(null) },
           enabled = !isBusy,
           modifier = Modifier.fillMaxWidth(),
@@ -261,7 +261,7 @@ fun VaultSettingsScreen(
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        OutlinedButton(
+        TactileOutlinedButton(
           onClick = { importZipLauncher.launch(arrayOf("application/zip", "application/octet-stream")) },
           enabled = !isBusy,
           modifier = Modifier.fillMaxWidth(),
@@ -270,7 +270,7 @@ fun VaultSettingsScreen(
           Spacer(Modifier.width(8.dp))
           Text("Import / Merge from .zip")
         }
-        OutlinedButton(
+        TactileOutlinedButton(
           onClick = { importFolderLauncher.launch(null) },
           enabled = !isBusy,
           modifier = Modifier.fillMaxWidth(),
@@ -291,7 +291,7 @@ fun VaultSettingsScreen(
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        OutlinedButton(
+        TactileOutlinedButton(
           onClick = {
             runJob("Rebuilding SQLite index") {
               val replayed = repository.rebuildIndexFromOpLog()
@@ -305,7 +305,7 @@ fun VaultSettingsScreen(
           Spacer(Modifier.width(8.dp))
           Text("Rebuild Index from Op-Log")
         }
-        OutlinedButton(
+        TactileOutlinedButton(
           onClick = {
             runJob("Clearing thumbnail cache") {
               val cleared = thumbnailStore.clearAll()

@@ -2,8 +2,6 @@ package lt.ongsa.heliotrope.android.ui.gallery
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Arrangement
@@ -39,12 +37,10 @@ import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.material.icons.filled.SwapVert
-import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -72,6 +68,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import kotlinx.coroutines.launch
+import kotlin.time.Duration.Companion.milliseconds
 import lt.ongsa.heliotrope.android.data.autotag.AutoTagManager
 import lt.ongsa.heliotrope.android.data.repository.VaultRepository
 import lt.ongsa.heliotrope.android.domain.model.PostSummary
@@ -83,9 +80,12 @@ import lt.ongsa.heliotrope.android.domain.util.parseTagInputs
 import lt.ongsa.heliotrope.android.ui.components.HeliotropeTopAppBar
 import lt.ongsa.heliotrope.android.ui.components.SearchFilterChip
 import lt.ongsa.heliotrope.android.ui.components.TagSuggestionsDropdown
+import lt.ongsa.heliotrope.android.ui.theme.TactileButton
 import lt.ongsa.heliotrope.android.ui.theme.TactileIconButton
+import lt.ongsa.heliotrope.android.ui.theme.TactileOutlinedButton
 import lt.ongsa.heliotrope.android.ui.theme.TactileTextButton
 import lt.ongsa.heliotrope.android.ui.theme.pressScaleFeedback
+import lt.ongsa.heliotrope.android.ui.transition.perceptualSpring
 
 private enum class BatchDialogType {
   AddTags,
@@ -535,48 +535,59 @@ fun GalleryScreen(
         }
       }
 
+      // Pure slide without fadeIn/fadeOut: alpha < 1f wraps Surface(shadowElevation = 8.dp) in a
+      // bounded HWUI offscreen saveLayer that clips its elevation shadow during the animation.
+      // Placing padding inside AnimatedVisibility lets the full pill + shadow slide cleanly off
+      // the bottom screen edge without clipping above the navigation bar.
       AnimatedVisibility(
         visible = isSelectionMode,
-        enter = slideInVertically { it } + fadeIn(),
-        exit = slideOutVertically { it } + fadeOut(),
-        modifier = Modifier
-          .align(Alignment.BottomCenter)
-          .navigationBarsPadding()
-          .padding(horizontal = 16.dp, vertical = 14.dp),
+        enter = slideInVertically(
+          animationSpec = perceptualSpring(duration = 280.milliseconds, bounce = 0.08f),
+        ) { fullHeight -> fullHeight },
+        exit = slideOutVertically(
+          animationSpec = perceptualSpring(duration = 260.milliseconds, bounce = 0f),
+        ) { fullHeight -> fullHeight },
+        modifier = Modifier.align(Alignment.BottomCenter),
       ) {
-        Surface(
-          shape = RoundedCornerShape(999.dp),
-          color = MaterialTheme.colorScheme.surfaceContainerHighest,
-          tonalElevation = 6.dp,
-          shadowElevation = 8.dp,
+        Box(
+          modifier = Modifier
+            .navigationBarsPadding()
+            .padding(horizontal = 16.dp, vertical = 14.dp),
         ) {
-          Row(
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(0.dp),
+          Surface(
+            shape = RoundedCornerShape(999.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+            tonalElevation = 6.dp,
+            shadowElevation = 8.dp,
           ) {
-            TactileTextButton(onClick = { activeBatchDialog = BatchDialogType.AddTags }) {
-              Icon(Icons.Default.NewLabel, contentDescription = null, modifier = Modifier.size(17.dp))
-              Spacer(Modifier.width(4.dp))
-              Text("Add", style = MaterialTheme.typography.labelMedium)
-            }
-            TactileTextButton(onClick = { activeBatchDialog = BatchDialogType.RemoveTags }) {
-              Icon(Icons.AutoMirrored.Filled.LabelOff, contentDescription = null, modifier = Modifier.size(17.dp))
-              Spacer(Modifier.width(4.dp))
-              Text("Remove", style = MaterialTheme.typography.labelMedium)
-            }
-            TactileTextButton(onClick = { activeBatchDialog = BatchDialogType.AutoTag }) {
-              Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(17.dp))
-              Spacer(Modifier.width(4.dp))
-              Text("Auto-tag", style = MaterialTheme.typography.labelMedium)
-            }
-            TactileIconButton(onClick = { activeBatchDialog = BatchDialogType.Delete }) {
-              Icon(
-                Icons.Default.Delete,
-                contentDescription = "Delete selected",
-                tint = MaterialTheme.colorScheme.error,
-                modifier = Modifier.size(20.dp),
-              )
+            Row(
+              modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(0.dp),
+            ) {
+              TactileTextButton(onClick = { activeBatchDialog = BatchDialogType.AddTags }) {
+                Icon(Icons.Default.NewLabel, contentDescription = null, modifier = Modifier.size(17.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Add", style = MaterialTheme.typography.labelMedium)
+              }
+              TactileTextButton(onClick = { activeBatchDialog = BatchDialogType.RemoveTags }) {
+                Icon(Icons.AutoMirrored.Filled.LabelOff, contentDescription = null, modifier = Modifier.size(17.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Remove", style = MaterialTheme.typography.labelMedium)
+              }
+              TactileTextButton(onClick = { activeBatchDialog = BatchDialogType.AutoTag }) {
+                Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(17.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Auto-tag", style = MaterialTheme.typography.labelMedium)
+              }
+              TactileIconButton(onClick = { activeBatchDialog = BatchDialogType.Delete }) {
+                Icon(
+                  Icons.Default.Delete,
+                  contentDescription = "Delete selected",
+                  tint = MaterialTheme.colorScheme.error,
+                  modifier = Modifier.size(20.dp),
+                )
+              }
             }
           }
         }
@@ -614,13 +625,13 @@ private fun GalleryEmptyState(
       )
       Spacer(Modifier.height(16.dp))
       if (!hasFilters) {
-        Button(onClick = onOpenImport) {
+        TactileButton(onClick = onOpenImport) {
           Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
           Spacer(Modifier.width(6.dp))
           Text("Import Images")
         }
       } else {
-        OutlinedButton(onClick = onClearFilters) {
+        TactileOutlinedButton(onClick = onClearFilters) {
           Text("Clear Filter")
         }
       }

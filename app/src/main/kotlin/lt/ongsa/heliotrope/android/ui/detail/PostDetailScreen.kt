@@ -36,7 +36,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -92,6 +91,7 @@ import lt.ongsa.heliotrope.android.domain.util.parseTagInputs
 import lt.ongsa.heliotrope.android.ui.components.LocalVaultImageCache
 import lt.ongsa.heliotrope.android.ui.components.shareVaultImage
 import lt.ongsa.heliotrope.android.ui.theme.TactileIconButton
+import lt.ongsa.heliotrope.android.ui.theme.TactileTextButton
 import lt.ongsa.heliotrope.android.ui.transition.DetailEditPredictiveBackEffect
 import lt.ongsa.heliotrope.android.ui.transition.DetailViewPredictiveBackEffect
 import lt.ongsa.heliotrope.android.ui.transition.LocalDetailVisitController
@@ -373,7 +373,7 @@ fun PostDetailPagerScreen(
       title = { Text("Delete post?") },
       text = { Text("This writes a delete tombstone to the op-log and removes the local media file from the vault.") },
       confirmButton = {
-        TextButton(
+        TactileTextButton(
           onClick = {
             deleteTargetSha = null
             scope.launch {
@@ -392,7 +392,7 @@ fun PostDetailPagerScreen(
         }
       },
       dismissButton = {
-        TextButton(onClick = { deleteTargetSha = null }) { Text("Cancel") }
+        TactileTextButton(onClick = { deleteTargetSha = null }) { Text("Cancel") }
       },
     )
   }
@@ -404,10 +404,10 @@ fun PostDetailPagerScreen(
       text = { Text("You have unsaved edits to this post's metadata.") },
       confirmButton = {
         Row {
-          TextButton(onClick = { exitEditMode() }) {
+          TactileTextButton(onClick = { exitEditMode() }) {
             Text("Discard", color = MaterialTheme.colorScheme.error)
           }
-          TextButton(
+          TactileTextButton(
             onClick = {
               val detail = editBaseline ?: editingSha?.let { detailCache[it] }
               if (detail != null) {
@@ -422,7 +422,7 @@ fun PostDetailPagerScreen(
         }
       },
       dismissButton = {
-        TextButton(onClick = { showDiscardEditDialog = false }) {
+        TactileTextButton(onClick = { showDiscardEditDialog = false }) {
           Text("Cancel")
         }
       },
