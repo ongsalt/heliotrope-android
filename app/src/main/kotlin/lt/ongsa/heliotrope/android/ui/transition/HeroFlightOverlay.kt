@@ -4,13 +4,18 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.inset
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.toSize
 import java.io.File
 import kotlin.math.ceil
 import lt.ongsa.heliotrope.android.ui.components.LocalHeroImage
@@ -19,9 +24,9 @@ import lt.ongsa.heliotrope.android.ui.components.LocalHeroImage
  * Per-visit hero flight layer rendered directly inside its owning visit's outer clipped card
  * (`Layer A`), above `Layer B` (`PostDetailPagerScreen`) and strictly below any newer visits.
  *
- * Uses subpixel placement (`translationX`/`translationY`) and draw-phase fractional `inset` +
- * `clipRect` (inspired by `caif`'s `FlightDrawing`) so animating hero bounds never shimmer on
- * integer pixel boundaries during slow spring settle.
+ * Draws the live captured `GraphicsLayer` from the resting Gallery cell / Detail hero immediately
+ * on Frame 0 (zero cache-miss flicker) beneath `LocalHeroImage`, using subpixel placement and
+ * draw-phase fractional `inset` + `clipRect` so animating bounds never shimmer on integer pixels.
  */
 @Composable
 fun VisitHeroOverlay(
@@ -49,6 +54,7 @@ fun VisitHeroOverlay(
       sha256 = controller.activeSha,
       mediaFile = mediaFile,
       readRect = { controller.heroOverlayRect },
+      readCapturedLayer = { controller.capturedHeroLayer },
     )
   }
 }
@@ -58,6 +64,7 @@ private fun HeroFlightCard(
   sha256: String,
   mediaFile: File,
   readRect: () -> Rect?,
+  readCapturedLayer: () -> CapturedLayerSnapshot?,
 ) {
   // Report the parent viewport size so Compose never clamps & auto-centers oversized heroes
   // (e.g. tall portrait images taller than a split-screen window), while measuring the inner
@@ -96,6 +103,24 @@ private fun HeroFlightCard(
             }
           } else {
             drawContent()
+          }
+        }
+        .drawBehind {
+          val snapshot = readCapturedLayer() ?: return@drawBehind
+          if (snapshot.layer.isReleased || snapshot.size.width <= 0 || snapshot.size.height <= 0) {
+            return@drawBehind
+          }
+          val srcSize = snapshot.size.toSize()
+          val factor = ContentScale.Crop.computeScaleFactor(srcSize, size)
+          val scaledW = srcSize.width * factor.scaleX
+          val scaledH = srcSize.height * factor.scaleY
+          val dx = (size.width - scaledW) * 0.5f
+          val dy = (size.height - scaledH) * 0.5f
+          withTransform({
+            translate(dx, dy)
+            scale(scaleX = factor.scaleX, scaleY = factor.scaleY, pivot = Offset.Zero)
+          }) {
+            drawLayer(snapshot.layer)
           }
         },
     ) {

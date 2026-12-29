@@ -20,16 +20,27 @@ import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
+import androidx.compose.ui.node.DrawModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.currentValueOf
+import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalGraphicsContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import java.io.File
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
@@ -139,6 +150,72 @@ fun rememberScreenCornerRadiiPx(): ScreenCornerRadiiPx {
   return corners
 }
 
+/** Live display-list capture of a resting hero/thumbnail composable for zero-flicker takeoff. */
+data class CapturedLayerSnapshot(
+  val layer: GraphicsLayer,
+  val size: IntSize,
+)
+
+/**
+ * Records this composable's live display list into a lightweight HWUI `GraphicsLayer` (no bitmap
+ * copy) and reports it to [onSnapshotChanged] for zero-flicker Frame-0 hero flight handoff.
+ */
+fun androidx.compose.ui.Modifier.captureHeroLayer(
+  onSnapshotChanged: (CapturedLayerSnapshot?) -> Unit,
+): androidx.compose.ui.Modifier = this then CaptureHeroLayerElement(onSnapshotChanged)
+
+private data class CaptureHeroLayerElement(
+  val onSnapshotChanged: (CapturedLayerSnapshot?) -> Unit,
+) : ModifierNodeElement<CaptureHeroLayerNode>() {
+  override fun create(): CaptureHeroLayerNode = CaptureHeroLayerNode(onSnapshotChanged)
+  override fun update(node: CaptureHeroLayerNode) {
+    node.onSnapshotChanged = onSnapshotChanged
+  }
+  override fun InspectorInfo.inspectableProperties() {
+    name = "captureHeroLayer"
+  }
+}
+
+private class CaptureHeroLayerNode(
+  var onSnapshotChanged: (CapturedLayerSnapshot?) -> Unit,
+) : androidx.compose.ui.Modifier.Node(), DrawModifierNode, CompositionLocalConsumerModifierNode {
+  private var layer: GraphicsLayer? = null
+  private var lastSize: IntSize = IntSize.Zero
+
+  override fun onAttach() {
+    layer = currentValueOf(LocalGraphicsContext).createGraphicsLayer()
+  }
+
+  override fun onDetach() {
+    onSnapshotChanged(null)
+    val current = layer
+    layer = null
+    lastSize = IntSize.Zero
+    if (current != null && !current.isReleased) {
+      currentValueOf(LocalGraphicsContext).releaseGraphicsLayer(current)
+    }
+  }
+
+  override fun ContentDrawScope.draw() {
+    val active = layer?.takeIf { !it.isReleased }
+    val w = size.width.roundToInt()
+    val h = size.height.roundToInt()
+    if (active == null || w <= 0 || h <= 0) {
+      drawContent()
+      return
+    }
+    val intSize = IntSize(w, h)
+    active.record(intSize) {
+      this@draw.drawContent()
+    }
+    if (intSize != lastSize) {
+      lastSize = intSize
+      onSnapshotChanged(CapturedLayerSnapshot(active, intSize))
+    }
+    drawLayer(active)
+  }
+}
+
 /**
  * Per-GalleryLayerHost registry of thumbnail cell bounds, live display corner radii, and
  * active/closing [DetailVisitController]s.
@@ -150,6 +227,7 @@ class GalleryCellRegistry {
 
   private val cellBounds = HashMap<String, Rect>()
   private val cellVelocityTrackers = HashMap<String, BoundsVelocityTracker>()
+  private val cellLayers = HashMap<String, CapturedLayerSnapshot>()
   val activeVisits = mutableStateListOf<DetailVisitController>()
 
   fun rootSize(): Size? {
@@ -160,6 +238,17 @@ class GalleryCellRegistry {
   }
 
   fun cellRectFor(sha256: String): Rect? = cellBounds[sha256]
+
+  fun cellLayerFor(sha256: String): CapturedLayerSnapshot? =
+    cellLayers[sha256]?.takeIf { !it.layer.isReleased }
+
+  fun registerCellLayer(sha256: String, snapshot: CapturedLayerSnapshot?) {
+    if (snapshot == null) {
+      cellLayers.remove(sha256)
+    } else {
+      cellLayers[sha256] = snapshot
+    }
+  }
 
   fun cellVelocityFor(sha256: String, maxSpeedPxPerSec: Float): Rect =
     cellVelocityTrackers[sha256]?.velocityRect(
@@ -238,9 +327,28 @@ class DetailVisitController(
     get() = phase != VisitPhase.Closing
 
   private val detailBoundsBySha = HashMap<String, Rect>()
+  private val detailLayersBySha = HashMap<String, CapturedLayerSnapshot>()
 
   val detailHeroBounds: Rect?
     get() = detailBoundsBySha[activeSha]
+
+  fun registerDetailHeroLayer(sha256: String, snapshot: CapturedLayerSnapshot?) {
+    if (snapshot == null) {
+      detailLayersBySha.remove(sha256)
+    } else {
+      detailLayersBySha[sha256] = snapshot
+    }
+  }
+
+  /** Live `GraphicsLayer` snapshot of the hero (detail hero on close, gallery cell on open). */
+  val capturedHeroLayer: CapturedLayerSnapshot?
+    get() = when (phase) {
+      VisitPhase.Closing -> detailLayersBySha[activeSha]?.takeIf { !it.layer.isReleased }
+        ?: cellRegistry.cellLayerFor(activeSha)
+      VisitPhase.Opening -> cellRegistry.cellLayerFor(activeSha)
+        ?: detailLayersBySha[activeSha]?.takeIf { !it.layer.isReleased }
+      else -> null
+    }
 
   var detailViewportTop by mutableStateOf<Float?>(null)
     private set

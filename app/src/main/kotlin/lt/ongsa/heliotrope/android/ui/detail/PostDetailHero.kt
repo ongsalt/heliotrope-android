@@ -45,6 +45,7 @@ import lt.ongsa.heliotrope.android.ui.components.LocalFileImage
 import lt.ongsa.heliotrope.android.ui.components.LocalHeroImage
 import lt.ongsa.heliotrope.android.ui.theme.TactileIconButton
 import lt.ongsa.heliotrope.android.ui.transition.LocalDetailVisitController
+import lt.ongsa.heliotrope.android.ui.transition.captureHeroLayer
 import lt.ongsa.heliotrope.android.ui.transition.heroImageCacheKey
 import lt.ongsa.heliotrope.android.ui.transition.thumbnailCacheKey
 
@@ -77,7 +78,11 @@ fun PostDetailHeroImage(
         contentDescription = null,
         contentScale = ContentScale.Crop,
         loadFullHero = loadFullHero,
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+          .fillMaxSize()
+          .captureHeroLayer { snapshot ->
+            visitController?.registerDetailHeroLayer(sha256, snapshot)
+          },
       )
     }
   }

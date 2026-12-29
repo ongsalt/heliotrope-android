@@ -43,6 +43,7 @@ import lt.ongsa.heliotrope.android.data.repository.VaultRepository
 import lt.ongsa.heliotrope.android.domain.model.PostSummary
 import lt.ongsa.heliotrope.android.ui.components.LocalThumbnailImage
 import lt.ongsa.heliotrope.android.ui.transition.LocalGalleryCellRegistry
+import lt.ongsa.heliotrope.android.ui.transition.captureHeroLayer
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -136,9 +137,13 @@ fun GalleryGrid(
           mediaFile = file,
           contentDescription = null,
           contentScale = ContentScale.Crop,
-          modifier = imageMod.graphicsLayer {
-            alpha = if (cellRegistry?.shouldHideGalleryCell(post.sha256) == true) 0f else 1f
-          },
+          modifier = imageMod
+            .graphicsLayer {
+              alpha = if (cellRegistry?.shouldHideGalleryCell(post.sha256) == true) 0f else 1f
+            }
+            .captureHeroLayer { snapshot ->
+              cellRegistry?.registerCellLayer(post.sha256, snapshot)
+            },
         )
 
         if (selectionMode) {
