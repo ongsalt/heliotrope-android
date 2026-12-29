@@ -211,7 +211,9 @@ fun ImportHeroPreviewCard(
               1.dp,
               if (item.selected) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.5f),
             ),
-            modifier = Modifier.clickable(onClick = onToggleSelected),
+            modifier = Modifier
+              .clip(RoundedCornerShape(999.dp))
+              .clickable(onClick = onToggleSelected),
           ) {
             Row(
               modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -438,6 +440,7 @@ fun ImportFilmstripBar(
           border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
           modifier = Modifier
             .size(68.dp)
+            .clip(RoundedCornerShape(8.dp))
             .clickable(onClick = onAddMore),
         ) {
           Column(
@@ -473,7 +476,9 @@ fun ImportFilmstripBar(
         Surface(
           shape = RoundedCornerShape(999.dp),
           color = MaterialTheme.colorScheme.surfaceVariant,
-          modifier = Modifier.clickable(onClick = onSelectAll),
+          modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .clickable(onClick = onSelectAll),
         ) {
           Text(
             text = "Select all (${items.size})",
@@ -488,7 +493,9 @@ fun ImportFilmstripBar(
         Surface(
           shape = RoundedCornerShape(999.dp),
           color = MaterialTheme.colorScheme.surfaceVariant,
-          modifier = Modifier.clickable(onClick = onSelectOnlyActive),
+          modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .clickable(onClick = onSelectOnlyActive),
         ) {
           Text(
             text = "Only #${activeIndex + 1}",
@@ -735,6 +742,7 @@ fun AutoTagSetupBanner(
     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
     modifier = Modifier
       .fillMaxWidth()
+      .clip(RoundedCornerShape(10.dp))
       .clickable(onClick = onOpenSettings),
   ) {
     Row(

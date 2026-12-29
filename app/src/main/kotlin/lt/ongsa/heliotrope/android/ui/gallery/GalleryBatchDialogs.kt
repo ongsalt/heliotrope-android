@@ -48,6 +48,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
@@ -317,10 +318,12 @@ fun BatchAddTagsDialog(
                 Surface(
                   shape = RoundedCornerShape(999.dp),
                   color = MaterialTheme.colorScheme.primaryContainer,
-                  modifier = Modifier.clickable {
-                    displayedPredictions = fresh
-                    pendingPredictions = null
-                  },
+                  modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .clickable {
+                      displayedPredictions = fresh
+                      pendingPredictions = null
+                    },
                 ) {
                   Row(
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
@@ -664,9 +667,12 @@ fun BatchAutoTagDialog(
                     shape = RoundedCornerShape(999.dp),
                     color = if (isExcluded || !inVault) MaterialTheme.colorScheme.surface else container,
                     border = if (useDashed) null else BorderStroke(borderWidth, borderColor),
-                    modifier = dashedMod.clickable {
-                      excludedTagKeys = if (isExcluded) excludedTagKeys - key else excludedTagKeys + key
-                    },
+                    modifier = Modifier
+                      .clip(RoundedCornerShape(999.dp))
+                      .then(dashedMod)
+                      .clickable {
+                        excludedTagKeys = if (isExcluded) excludedTagKeys - key else excludedTagKeys + key
+                      },
                   ) {
                     Row(
                       modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
@@ -925,13 +931,15 @@ fun BatchRemoveTagsDialog(
               }
 
               Surface(
-                modifier = Modifier.clickable {
-                  markedForRemoval = if (isMarked) {
-                    markedForRemoval - tag.id
-                  } else {
-                    markedForRemoval + tag.id
-                  }
-                },
+                modifier = Modifier
+                  .clip(RoundedCornerShape(999.dp))
+                  .clickable {
+                    markedForRemoval = if (isMarked) {
+                      markedForRemoval - tag.id
+                    } else {
+                      markedForRemoval + tag.id
+                    }
+                  },
                 shape = RoundedCornerShape(999.dp),
                 color = container,
                 border = BorderStroke(if (isMarked) 2.dp else 1.dp, accent.copy(alpha = if (isMarked) 0.9f else 0.6f)),

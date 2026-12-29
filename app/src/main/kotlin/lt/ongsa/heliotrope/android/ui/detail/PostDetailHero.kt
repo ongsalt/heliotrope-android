@@ -19,7 +19,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -44,6 +43,7 @@ import java.io.File
 import lt.ongsa.heliotrope.android.ui.components.FULLSCREEN_MAX_DIMENSION_PX
 import lt.ongsa.heliotrope.android.ui.components.LocalFileImage
 import lt.ongsa.heliotrope.android.ui.components.LocalHeroImage
+import lt.ongsa.heliotrope.android.ui.theme.TactileIconButton
 import lt.ongsa.heliotrope.android.ui.transition.LocalDetailVisitController
 import lt.ongsa.heliotrope.android.ui.transition.heroImageCacheKey
 import lt.ongsa.heliotrope.android.ui.transition.thumbnailCacheKey
@@ -160,7 +160,7 @@ fun FullscreenZoomableImage(
         .displayCutoutPadding()
         .padding(12.dp),
     ) {
-      IconButton(
+      TactileIconButton(
         onClick = onExit,
         modifier = Modifier.background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(999.dp)),
       ) {

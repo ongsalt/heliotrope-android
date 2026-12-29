@@ -66,7 +66,7 @@ fun BooruTagChip(
 
   Surface(
     modifier = modifier.then(
-      if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier,
+      if (onClick != null) Modifier.clip(RoundedCornerShape(999.dp)).clickable(onClick = onClick) else Modifier,
     ),
     shape = RoundedCornerShape(999.dp),
     color = container,

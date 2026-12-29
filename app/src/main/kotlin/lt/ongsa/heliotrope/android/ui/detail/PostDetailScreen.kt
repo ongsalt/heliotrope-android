@@ -38,7 +38,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -104,6 +103,7 @@ import lt.ongsa.heliotrope.android.domain.util.normalizeUrl
 import lt.ongsa.heliotrope.android.domain.util.parseTagInputs
 import lt.ongsa.heliotrope.android.ui.components.LocalVaultImageCache
 import lt.ongsa.heliotrope.android.ui.components.shareVaultImage
+import lt.ongsa.heliotrope.android.ui.theme.TactileIconButton
 import lt.ongsa.heliotrope.android.ui.transition.LocalDetailVisitController
 import lt.ongsa.heliotrope.android.ui.transition.ScreenCornerRadiiPx
 import lt.ongsa.heliotrope.android.ui.transition.VisitHeroOverlay
@@ -930,7 +930,7 @@ private fun PostDetailTopBar(
           },
           label = "detailNavBtnBg",
         )
-        IconButton(
+        TactileIconButton(
           onClick = onBackClick,
           modifier = Modifier
             .clip(CircleShape)
@@ -982,18 +982,18 @@ private fun PostDetailTopBar(
         val detail = activeDetail
         if (detail != null) {
           if (!isEditing) {
-            IconButton(onClick = { onShareClick(detail) }) {
+            TactileIconButton(onClick = { onShareClick(detail) }) {
               Icon(Icons.Default.Share, contentDescription = "Share image")
             }
           }
-          IconButton(onClick = { onToggleEditClick(detail) }) {
+          TactileIconButton(onClick = { onToggleEditClick(detail) }) {
             Icon(
               imageVector = if (isEditing) Icons.Default.Check else Icons.Default.Edit,
               contentDescription = if (isEditing) "Save changes" else "Edit metadata",
             )
           }
           if (!isEditing) {
-            IconButton(onClick = { onDeleteClick(detail) }) {
+            TactileIconButton(onClick = { onDeleteClick(detail) }) {
               Icon(Icons.Default.Delete, contentDescription = "Delete post", tint = MaterialTheme.colorScheme.error)
             }
           }
@@ -1176,7 +1176,7 @@ fun PostDetailScreen(
       topBar = {
         TopAppBar(
           navigationIcon = {
-            IconButton(onClick = onBack) {
+            TactileIconButton(onClick = onBack) {
               Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
             }
           },

@@ -1,12 +1,15 @@
 package lt.ongsa.heliotrope.android.ui.theme
 
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.LocalRippleConfiguration
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalContext
 
 private val HeliotropeDarkColorScheme = darkColorScheme(
@@ -58,6 +61,14 @@ fun HeliotropeTheme(
   MaterialTheme(
     colorScheme = colorScheme,
     typography = Typography,
-    content = content,
-  )
+  ) {
+    // Disable Android's platform RippleDrawable / RenderNodeAnimator app-wide (prevents
+    // RenderThread mFrameCallbackTask from causing AlreadyDrawn frame drops during Compose
+    // transitions) and provide pure-Compose press highlight feedback for clickable elements.
+    CompositionLocalProvider(
+      LocalRippleConfiguration provides null,
+      LocalIndication provides PressHighlightIndication,
+      content = content,
+    )
+  }
 }

@@ -37,12 +37,12 @@ import androidx.compose.material.icons.filled.NewLabel
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -51,7 +51,6 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -84,6 +83,9 @@ import lt.ongsa.heliotrope.android.domain.util.parseTagInputs
 import lt.ongsa.heliotrope.android.ui.components.HeliotropeTopAppBar
 import lt.ongsa.heliotrope.android.ui.components.SearchFilterChip
 import lt.ongsa.heliotrope.android.ui.components.TagSuggestionsDropdown
+import lt.ongsa.heliotrope.android.ui.theme.TactileIconButton
+import lt.ongsa.heliotrope.android.ui.theme.TactileTextButton
+import lt.ongsa.heliotrope.android.ui.theme.pressScaleFeedback
 
 private enum class BatchDialogType {
   AddTags,
@@ -291,9 +293,12 @@ fun GalleryScreen(
   Scaffold(
     modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
     snackbarHost = {
+      // Scaffold already offsets snackbarHost by systemBars bottom inset (+ 72.dp when FAB is
+      // shown). When selection mode hides the FAB and shows the floating batch pill (14.dp + 56.dp),
+      // keep the exact same 72.dp bottom clearance so the snackbar never overlaps or jumps.
       SnackbarHost(
         hostState = snackbarHostState,
-        modifier = Modifier.navigationBarsPadding(),
+        modifier = Modifier.padding(bottom = if (isSelectionMode) 72.dp else 0.dp),
       )
     },
     topBar = {
@@ -304,7 +309,7 @@ fun GalleryScreen(
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
           ),
           navigationIcon = {
-            IconButton(onClick = ::clearSelection) {
+            TactileIconButton(onClick = ::clearSelection) {
               Icon(Icons.Default.Close, contentDescription = "Exit selection")
             }
           },
@@ -315,7 +320,7 @@ fun GalleryScreen(
             )
           },
           actions = {
-            IconButton(
+            TactileIconButton(
               onClick = {
                 val visibleShas = posts.mapTo(LinkedHashSet()) { it.sha256 }
                 if (allVisibleSelected) {
@@ -360,7 +365,7 @@ fun GalleryScreen(
             }
           },
           actions = {
-            IconButton(
+            TactileIconButton(
               onClick = {
                 sortOrder = if (sortOrder == SortOrder.NEWEST) SortOrder.OLDEST else SortOrder.NEWEST
               },
@@ -375,7 +380,7 @@ fun GalleryScreen(
                 },
               )
             }
-            IconButton(
+            TactileIconButton(
               onClick = {
                 dismissKeyboard()
                 onOpenSettings()
@@ -389,11 +394,18 @@ fun GalleryScreen(
     },
     floatingActionButton = {
       if (!isSelectionMode) {
+        val fabInteraction = remember { MutableInteractionSource() }
         FloatingActionButton(
           onClick = {
             dismissKeyboard()
             onOpenImport()
           },
+          modifier = Modifier.pressScaleFeedback(
+            interactionSource = fabInteraction,
+            pressedScale = 0.92f,
+            pressedAlpha = 1f,
+          ),
+          interactionSource = fabInteraction,
           containerColor = MaterialTheme.colorScheme.primary,
           contentColor = MaterialTheme.colorScheme.onPrimary,
         ) {
@@ -431,7 +443,7 @@ fun GalleryScreen(
           leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
           trailingIcon = {
             if (searchInput.isNotEmpty() || activeFilters.isNotEmpty()) {
-              IconButton(
+              TactileIconButton(
                 onClick = {
                   searchInput = ""
                   suggestions = emptyList()
@@ -543,22 +555,22 @@ fun GalleryScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(0.dp),
           ) {
-            TextButton(onClick = { activeBatchDialog = BatchDialogType.AddTags }) {
+            TactileTextButton(onClick = { activeBatchDialog = BatchDialogType.AddTags }) {
               Icon(Icons.Default.NewLabel, contentDescription = null, modifier = Modifier.size(17.dp))
               Spacer(Modifier.width(4.dp))
               Text("Add", style = MaterialTheme.typography.labelMedium)
             }
-            TextButton(onClick = { activeBatchDialog = BatchDialogType.RemoveTags }) {
+            TactileTextButton(onClick = { activeBatchDialog = BatchDialogType.RemoveTags }) {
               Icon(Icons.AutoMirrored.Filled.LabelOff, contentDescription = null, modifier = Modifier.size(17.dp))
               Spacer(Modifier.width(4.dp))
               Text("Remove", style = MaterialTheme.typography.labelMedium)
             }
-            TextButton(onClick = { activeBatchDialog = BatchDialogType.AutoTag }) {
+            TactileTextButton(onClick = { activeBatchDialog = BatchDialogType.AutoTag }) {
               Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(17.dp))
               Spacer(Modifier.width(4.dp))
               Text("Auto-tag", style = MaterialTheme.typography.labelMedium)
             }
-            IconButton(onClick = { activeBatchDialog = BatchDialogType.Delete }) {
+            TactileIconButton(onClick = { activeBatchDialog = BatchDialogType.Delete }) {
               Icon(
                 Icons.Default.Delete,
                 contentDescription = "Delete selected",

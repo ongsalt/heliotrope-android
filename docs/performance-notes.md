@@ -29,9 +29,9 @@ While *any* `RenderNodeAnimator` is active on `RenderThread`:
 | On-time frames (`avg actual_ms`) | `9.95 ms` | **`6.79 ms` (`100%` on-time)** |
 
 #### Rule
-- **Always pass `indication = null`** (with `remember { MutableInteractionSource() }`) on `GalleryGrid` cells (`GalleryGrid.kt`) and any other trigger that immediately launches a Compose hero/zoom transition.
-- If tap feedback is ever desired on transition triggers, use pure Compose state/draw feedback rather than platform `RippleDrawable` (`RenderNodeAnimator`).
-- Note that Material `IconButton` / tag chips still trigger platform ripples when tapped directly; if any of them ever show `AlreadyDrawn` drops in Perfetto, replace their indication the same way.
+- **Platform Material 3 ripples are disabled app-wide** inside `HeliotropeTheme` (`ui/theme/Theme.kt`) via `LocalRippleConfiguration provides null` (prevents Material 3 `DelegatingThemeAwareRippleNode` from ever creating `AndroidRippleNode` / `RippleDrawable` / `RenderNodeAnimator`) and `LocalIndication provides PressHighlightIndication` (pure-Compose UI-thread highlight in `ui/theme/PressFeedback.kt`).
+- Keep explicit **`indication = null`** (with `remember { MutableInteractionSource() }`) on `GalleryGrid` cells (`GalleryGrid.kt`) and staged-import preview taps (`ImportComponents.kt`) so hero/fullscreen transitions have zero tap flash.
+- For tactile feedback on Material 3 buttons (`IconButton`, `TextButton`, `FloatingActionButton`), use `Modifier.pressScaleFeedback(interactionSource)` / `TactileIconButton` / `TactileTextButton` (`ui/theme/PressFeedback.kt`), which animate strictly in Compose's graphics-layer phase with zero `RenderNodeAnimator`.
 
 ---
 

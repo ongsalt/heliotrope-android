@@ -42,6 +42,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.layout.boundsInWindow
@@ -153,7 +154,9 @@ fun TagInputEditorSection(
           shape = RoundedCornerShape(6.dp),
           color = tagContainerColor(ns),
           border = BorderStroke(1.dp, accent.copy(alpha = 0.35f)),
-          modifier = Modifier.clickable {
+          modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .clickable {
             val base = inputText.trimEnd()
             val prefix = "${ns.key}:"
             val updated = if (base.isEmpty()) prefix else "$base $prefix"

@@ -301,7 +301,9 @@ fun AutoTagSuggestionsTray(
               Surface(
                 shape = RoundedCornerShape(999.dp),
                 color = MaterialTheme.colorScheme.primaryContainer,
-                modifier = Modifier.clickable { onAcceptMany(quickAcceptTargets) },
+                modifier = Modifier
+                  .clip(RoundedCornerShape(999.dp))
+                  .clickable { onAcceptMany(quickAcceptTargets) },
               ) {
                 Row(
                   modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -431,7 +433,9 @@ fun AutoTagSuggestionsTray(
                       shape = RoundedCornerShape(999.dp),
                       color = MaterialTheme.colorScheme.surface,
                       border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
-                      modifier = Modifier.clickable { showAllChips = true },
+                      modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable { showAllChips = true },
                     ) {
                       Text(
                         text = "Show $hiddenCount more ▾",
@@ -445,7 +449,9 @@ fun AutoTagSuggestionsTray(
                       shape = RoundedCornerShape(999.dp),
                       color = MaterialTheme.colorScheme.surface,
                       border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
-                      modifier = Modifier.clickable { showAllChips = false },
+                      modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable { showAllChips = false },
                     ) {
                       Text(
                         text = "Show less ▴",
@@ -549,6 +555,7 @@ fun AutoTagSuggestionChip(
 
   Surface(
     modifier = modifier
+      .clip(RoundedCornerShape(999.dp))
       .then(dashedBorderModifier)
       .combinedClickable(
         onClick = onTap,
@@ -672,7 +679,9 @@ private fun AutoTagSuggestionActionDialog(
               shape = RoundedCornerShape(999.dp),
               color = tagContainerColor(ns),
               border = BorderStroke(1.dp, accent.copy(alpha = 0.6f)),
-              modifier = Modifier.clickable { onAcceptWithNamespace(ns) },
+              modifier = Modifier
+                .clip(RoundedCornerShape(999.dp))
+                .clickable { onAcceptWithNamespace(ns) },
             ) {
               Text(
                 text = ns.label,
@@ -719,6 +728,7 @@ private fun AutoTagSuggestionActionDialog(
             color = MaterialTheme.colorScheme.surfaceVariant,
             modifier = Modifier
               .fillMaxWidth()
+              .clip(RoundedCornerShape(8.dp))
               .clickable { onMapToExisting(item.tag, saveAsAlias) },
           ) {
             Row(
