@@ -149,6 +149,7 @@ class GalleryCellRegistry {
   var screenCorners by mutableStateOf(ScreenCornerRadiiPx.Zero)
 
   private val cellBounds = HashMap<String, Rect>()
+  private val cellVelocityTrackers = HashMap<String, BoundsVelocityTracker>()
   val activeVisits = mutableStateListOf<DetailVisitController>()
 
   fun rootSize(): Size? {
@@ -160,11 +161,19 @@ class GalleryCellRegistry {
 
   fun cellRectFor(sha256: String): Rect? = cellBounds[sha256]
 
+  fun cellVelocityFor(sha256: String, maxSpeedPxPerSec: Float): Rect =
+    cellVelocityTrackers[sha256]?.velocityRect(
+      nowNanos = System.nanoTime(),
+      maxSpeedPxPerSec = maxSpeedPxPerSec,
+    ) ?: Rect.Zero
+
   fun registerCellBounds(sha256: String, coords: LayoutCoordinates) {
     val root = rootCoords ?: return
     if (!root.isAttached || !coords.isAttached) return
     val rect = root.localBoundingBoxOf(coords, clipBounds = false)
     cellBounds[sha256] = rect
+    val tracker = cellVelocityTrackers.getOrPut(sha256) { BoundsVelocityTracker() }
+    tracker.add(System.nanoTime(), rect)
     for (i in activeVisits.indices) {
       val visit = activeVisits[i]
       if (visit.activeSha == sha256) {

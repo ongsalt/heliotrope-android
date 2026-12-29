@@ -180,6 +180,7 @@ class TransitionFloat(
     targetValue: Float,
     animationSpec: AnimationSpec<Float> = spring(),
     initialVelocity: Float? = null,
+    stopOnTargetReached: Boolean = false,
     onFinished: (() -> Unit)? = null,
   ): Job {
     activeJob?.cancel()
@@ -189,28 +190,49 @@ class TransitionFloat(
     preparedVelocity = null
 
     val job = scope.launch {
+      var crossedTarget = false
       try {
         if (startSnap != null) {
           animatable.snapTo(startSnap)
           isSnapped = false
         }
+        val startValue = animatable.value
         animatable.animateTo(
           targetValue = targetValue,
           animationSpec = animationSpec,
           initialVelocity = resolvedVelocity,
-        )
-        if (gen == generation) {
-          onFinished?.invoke()
+        ) {
+          if (stopOnTargetReached && hasCrossedFloatTarget(value, targetValue, startValue)) {
+            crossedTarget = true
+            throw FloatTargetReachedCancellation
+          }
         }
       } catch (ce: CancellationException) {
-        throw ce
+        if (ce !== FloatTargetReachedCancellation) throw ce
       } finally {
-        if (gen == generation && activeJob === coroutineContext[Job]) {
-          activeJob = null
+        if (gen == generation) {
+          if (crossedTarget) {
+            animatable.snapTo(targetValue)
+          }
+          if (activeJob === coroutineContext[Job]) {
+            activeJob = null
+          }
         }
+      }
+      if (gen == generation) {
+        onFinished?.invoke()
       }
     }
     activeJob = job
     return job
   }
 }
+
+private fun hasCrossedFloatTarget(current: Float, target: Float, start: Float): Boolean =
+  when {
+    target > start -> current >= target
+    target < start -> current <= target
+    else -> true
+  }
+
+private object FloatTargetReachedCancellation : CancellationException("Crossed float target")

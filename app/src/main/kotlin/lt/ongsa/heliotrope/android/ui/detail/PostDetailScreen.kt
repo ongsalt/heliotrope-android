@@ -76,7 +76,9 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChangeIgnoreConsumed
 import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.input.pointer.util.addPointerInputChange
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -376,7 +378,8 @@ fun PostDetailPagerScreen(
         val offset = Offset(dx, dy)
         if (offset != lastOffset) {
           lastOffset = offset
-          velocityTracker.addPosition(SystemClock.uptimeMillis(), offset)
+          val timeMs = ev.frameTimeMillis.takeIf { it > 0L } ?: SystemClock.uptimeMillis()
+          velocityTracker.addPosition(timeMs, offset)
         }
         if (targetSha != null) {
           visitController?.updatePredictiveBack(
@@ -396,7 +399,7 @@ fun PostDetailPagerScreen(
       }
     } catch (_: CancellationException) {
       if (hasEdgeGesture) {
-        visitController?.cancelDrag()
+        visitController?.cancelDrag(velocity = velocityTracker.calculateVelocity())
       }
     }
   }
@@ -566,7 +569,7 @@ fun PostDetailPagerScreen(
 
         val touchSlop = viewConfiguration.touchSlop
         val velocityTracker = VelocityTracker()
-        velocityTracker.addPosition(down.uptimeMillis, down.position)
+        velocityTracker.addPointerInputChange(down)
 
         var lockedPullDown = false
         var startOffset = Offset.Zero
@@ -599,7 +602,9 @@ fun PostDetailPagerScreen(
             break
           }
 
-          velocityTracker.addPosition(change.uptimeMillis, change.position)
+          if (change.positionChangeIgnoreConsumed() != Offset.Zero) {
+            velocityTracker.addPointerInputChange(change)
+          }
 
           if (!lockedPullDown) {
             val absX = abs(dx)

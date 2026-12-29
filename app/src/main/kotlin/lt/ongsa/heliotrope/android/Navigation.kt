@@ -496,7 +496,8 @@ private fun GalleryLayerHost(
             ?: startHeroRect
           val startCorners = existingClosing?.controller?.containerCornerRadiiPx
             ?: ScreenCornerRadiiPx.Zero
-          val startVelocity = existingClosing?.controller?.currentHeroVelocity ?: Rect.Zero
+          val startVelocity = existingClosing?.controller?.currentHeroVelocity
+            ?: cellRegistry.cellVelocityFor(post.sha256, maxSpeedPxPerSec = maxVelocityPxPerSec)
           if (existingClosing != null) {
             removeVisit(existingClosing)
           }

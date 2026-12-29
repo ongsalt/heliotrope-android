@@ -22,9 +22,11 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChangeIgnoreConsumed
 import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.input.pointer.util.addPointerInputChange
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import kotlin.coroutines.cancellation.CancellationException
@@ -117,7 +119,8 @@ fun PushLayerContainer(
         scope = scope,
         targetValue = targetSign * widthPx,
         animationSpec = PageSlidePopSpring,
-        initialVelocity = velocityX.coerceIn(-maxVelocityPx, maxVelocityPx),
+        initialVelocity = (velocityX * SLIDE_VELOCITY_BOOST).coerceIn(-maxVelocityPx, maxVelocityPx),
+        stopOnTargetReached = true,
         onFinished = onPopped,
       )
     }
@@ -157,7 +160,8 @@ fun PushLayerContainer(
           val dx = if (abs(rawDx) > 1f) rawDx else sign * ev.progress * widthPx * 0.5f
           if (dx != lastDx) {
             lastDx = dx
-            velocityTracker.addPosition(SystemClock.uptimeMillis(), Offset(dx, 0f))
+            val timeMs = ev.frameTimeMillis.takeIf { it > 0L } ?: SystemClock.uptimeMillis()
+            velocityTracker.addPosition(timeMs, Offset(dx, 0f))
           }
           offsetX.value = if (hasPopGuard) applyPopGuardResistance(dx, widthPx) else dx
         }
@@ -188,7 +192,7 @@ fun PushLayerContainer(
           if (phase == PushLayerPhase.Closing) return@awaitEachGesture
           val touchSlop = viewConfiguration.touchSlop
           val velocityTracker = VelocityTracker()
-          velocityTracker.addPosition(down.uptimeMillis, down.position)
+          velocityTracker.addPointerInputChange(down)
 
           var lockedSwipe = false
           var startRawOffsetX = 0f
@@ -203,13 +207,15 @@ fun PushLayerContainer(
 
             if (change.isConsumed) {
               if (lockedSwipe) {
-                animateToRest()
+                animateToRest(velocityX = velocityTracker.calculateVelocity().x)
                 lockedSwipe = false
               }
               break
             }
 
-            velocityTracker.addPosition(change.uptimeMillis, change.position)
+            if (change.positionChangeIgnoreConsumed() != Offset.Zero) {
+              velocityTracker.addPointerInputChange(change)
+            }
 
             if (!lockedSwipe) {
               val dx = change.position.x - down.position.x
@@ -275,24 +281,32 @@ fun PushLayerContainer(
         },
     )
 
-    // Put pageSwipeMod BEFORE graphicsLayer { translationX } so change.position.x stays in
-    // stationary screen coordinates (zero translation feedback jitter!).
+    // Put pageSwipeMod BEFORE layout/placeWithLayer so change.position.x stays in stationary
+    // screen coordinates, and place inside `withMotionFrameOfReferencePlacement` so shared
+    // elements inside pushed pages follow slide motion directly without spring lag.
     Box(
       modifier = Modifier
         .fillMaxSize()
         .then(pageSwipeMod)
-        .graphicsLayer {
-          val tx = offsetX.value
-          val isMoving = abs(tx) > 0.5f
-          translationX = tx
-          if (isMoving && screenCorners.maxRadius > 0.5f) {
-            shape = screenCornerShape
-            clip = true
-          } else {
-            shape = RectangleShape
-            clip = false
+        .layout { measurable, constraints ->
+          val placeable = measurable.measure(constraints)
+          layout(placeable.width, placeable.height) {
+            withMotionFrameOfReferencePlacement {
+              placeable.placeWithLayer(0, 0) {
+                val tx = offsetX.value
+                val isMoving = abs(tx) > 0.5f
+                translationX = tx
+                if (isMoving && screenCorners.maxRadius > 0.5f) {
+                  shape = screenCornerShape
+                  clip = true
+                } else {
+                  shape = RectangleShape
+                  clip = false
+                }
+                shadowElevation = if (isMoving) shadowPx else 0f
+              }
+            }
           }
-          shadowElevation = if (isMoving) shadowPx else 0f
         }
         // Block background taps while interactive; pass through immediately on Frame 0 of Closing.
         .then(if (isInteractive) Modifier.pointerInput(Unit) {} else Modifier),
@@ -304,6 +318,7 @@ fun PushLayerContainer(
 
 private const val POP_GUARD_INITIAL_GAIN = 0.42f
 private const val POP_GUARD_MAX_TRAVEL_FRACTION = 0.26f
+private const val SLIDE_VELOCITY_BOOST = 1.5f
 
 /**
  * Progressive rubber-band resistance for guarded pages (e.g. Import with unsaved work):
