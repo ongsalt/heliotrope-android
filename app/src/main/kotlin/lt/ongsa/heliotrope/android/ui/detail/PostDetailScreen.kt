@@ -84,6 +84,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import java.io.File
 import kotlin.coroutines.cancellation.CancellationException
@@ -109,6 +110,7 @@ import lt.ongsa.heliotrope.android.ui.transition.ScreenCornerRadiiPx
 import lt.ongsa.heliotrope.android.ui.transition.VisitHeroOverlay
 import lt.ongsa.heliotrope.android.ui.transition.VisitPhase
 import lt.ongsa.heliotrope.android.ui.transition.applyPopGuardResistance
+import lt.ongsa.heliotrope.android.ui.transition.isNonEdgeBackEvent
 
 /**
  * Multi-post pager detail view backed by the active Gallery query results.
@@ -343,9 +345,11 @@ fun PostDetailPagerScreen(
   }
 
   // OS predictive back edge swipe drives 2D rounded-card finger-follow for the currently visible page!
+  // Non-edge Back presses (EDGE_NONE / (0, 0)) skip interactive drag and trigger a clean hero close.
   PredictiveBackHandler(
     enabled = isTopLayer && isVisitInteractive && visitController != null && !isEditing && !isFullscreen,
   ) { backEvents ->
+    var hasEdgeGesture = false
     var startTouchX: Float? = null
     var startTouchY: Float? = null
     var lastOffset: Offset? = null
@@ -357,6 +361,8 @@ fun PostDetailPagerScreen(
     }
     try {
       backEvents.collect { ev ->
+        if (isNonEdgeBackEvent(ev)) return@collect
+        hasEdgeGesture = true
         val baseX = startTouchX ?: ev.touchX.also { startTouchX = it }
         val baseY = startTouchY ?: ev.touchY.also { startTouchY = it }
         val rawDx = ev.touchX - baseX
@@ -382,14 +388,16 @@ fun PostDetailPagerScreen(
       }
       if (visitController != null) {
         visitController.startClosing(
-          velocity = velocityTracker.calculateVelocity(),
+          velocity = if (hasEdgeGesture) velocityTracker.calculateVelocity() else Velocity.Zero,
           onClosed = latestOnBack,
         )
       } else {
         latestOnBack()
       }
     } catch (_: CancellationException) {
-      visitController?.cancelDrag()
+      if (hasEdgeGesture) {
+        visitController?.cancelDrag()
+      }
     }
   }
 
@@ -400,7 +408,9 @@ fun PostDetailPagerScreen(
 
   // Zoom-based rubber-band predictive back while editing metadata: gently shrinks into a 2D
   // floating card with resistance, then springs back to full screen and exits edit mode on release.
+  // Non-edge Back presses (EDGE_NONE / (0, 0)) exit edit mode directly without rubber-band flash.
   PredictiveBackHandler(enabled = isTopLayer && isVisitInteractive && isEditing && !isFullscreen) { backEvents ->
+    var hasEdgeGesture = false
     var startTouchX: Float? = null
     var startTouchY: Float? = null
     val currentSummary = latestPosts.getOrNull(pagerState.currentPage)
@@ -410,6 +420,8 @@ fun PostDetailPagerScreen(
     }
     try {
       backEvents.collect { ev ->
+        if (isNonEdgeBackEvent(ev)) return@collect
+        hasEdgeGesture = true
         isExitingEditBack = true
         val baseX = startTouchX ?: ev.touchX.also { startTouchX = it }
         val baseY = startTouchY ?: ev.touchY.also { startTouchY = it }
@@ -429,11 +441,15 @@ fun PostDetailPagerScreen(
         }
       }
       isExitingEditBack = false
-      visitController?.cancelDrag()
+      if (hasEdgeGesture) {
+        visitController?.cancelDrag()
+      }
       latestRequestExitEdit()
     } catch (_: CancellationException) {
       isExitingEditBack = false
-      visitController?.cancelDrag()
+      if (hasEdgeGesture) {
+        visitController?.cancelDrag()
+      }
     }
   }
   BackHandler(enabled = isTopLayer && isVisitInteractive && isFullscreen) { setFullscreen(null) }

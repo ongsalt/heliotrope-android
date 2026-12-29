@@ -1,5 +1,7 @@
 package lt.ongsa.heliotrope.android.ui
 
+import androidx.activity.BackEventCompat
+import lt.ongsa.heliotrope.android.ui.transition.isNonEdgeBackEvent
 import lt.ongsa.heliotrope.android.ui.transition.shouldCommitHeroPullDownDismiss
 import lt.ongsa.heliotrope.android.ui.transition.shouldCommitPageSlideDismiss
 import org.junit.Assert.assertFalse
@@ -37,5 +39,34 @@ class ZoomTransitionTest {
     assertFalse(shouldCommitPageSlideDismiss(offsetX = 40f, velocityX = 1400f, pageWidthPx = 1000f))
     // Flick back left cancels even past 40%.
     assertFalse(shouldCommitPageSlideDismiss(offsetX = 500f, velocityX = -600f, pageWidthPx = 1000f))
+  }
+
+  @Test
+  fun nonEdgeBackEventDetectsEdgeNoneAndZeroOriginPresses() {
+    assertTrue(
+      isNonEdgeBackEvent(
+        BackEventCompat(touchX = 0f, touchY = 0f, progress = 0f, swipeEdge = BackEventCompat.EDGE_NONE),
+      ),
+    )
+    assertTrue(
+      isNonEdgeBackEvent(
+        BackEventCompat(touchX = 0f, touchY = 0f, progress = 0.5f, swipeEdge = BackEventCompat.EDGE_NONE),
+      ),
+    )
+    assertTrue(
+      isNonEdgeBackEvent(
+        BackEventCompat(touchX = 0f, touchY = 0f, progress = 0f, swipeEdge = BackEventCompat.EDGE_LEFT),
+      ),
+    )
+    assertFalse(
+      isNonEdgeBackEvent(
+        BackEventCompat(touchX = 12f, touchY = 540f, progress = 0.1f, swipeEdge = BackEventCompat.EDGE_LEFT),
+      ),
+    )
+    assertFalse(
+      isNonEdgeBackEvent(
+        BackEventCompat(touchX = 1068f, touchY = 620f, progress = 0.25f, swipeEdge = BackEventCompat.EDGE_RIGHT),
+      ),
+    )
   }
 }

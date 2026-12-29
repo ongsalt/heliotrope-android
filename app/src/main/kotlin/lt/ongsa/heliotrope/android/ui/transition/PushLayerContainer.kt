@@ -156,13 +156,17 @@ fun PushLayerContainer(
     val canHandleBackAndSwipe = isTopLayer && !childHandlesBack && isInteractive
 
     // OS predictive back tracks actual finger X position (1:1, NOT ev.progress!) with velocity.
+    // Non-edge Back presses (EDGE_NONE / (0, 0)) skip interactive drag and run the clean Back pop.
     PredictiveBackHandler(enabled = canHandleBackAndSwipe) { backEvents ->
+      var hasEdgeGesture = false
       var startTouchX: Float? = null
       var lastDx: Float? = null
       var lastSign = 1f
       val velocityTracker = VelocityTracker()
       try {
         backEvents.collect { ev ->
+          if (isNonEdgeBackEvent(ev)) return@collect
+          hasEdgeGesture = true
           activeJob?.cancel()
           activeJob = null
           phase = PushLayerPhase.Dragging
@@ -177,15 +181,21 @@ fun PushLayerContainer(
           }
           liveOffsetX = if (hasPopGuard) applyPopGuardResistance(dx, widthPx) else dx
         }
-        val vx = velocityTracker.calculateVelocity().x
-        val finalX = currentOffsetX()
-        val exitSign = when {
-          abs(finalX) > 2f -> if (finalX < 0f) -1f else 1f
-          else -> lastSign
+        if (!hasEdgeGesture) {
+          commitPop(targetSign = 1f, velocityX = 0f, fromGesture = true)
+        } else {
+          val vx = velocityTracker.calculateVelocity().x
+          val finalX = currentOffsetX()
+          val exitSign = when {
+            abs(finalX) > 2f -> if (finalX < 0f) -1f else 1f
+            else -> lastSign
+          }
+          commitPop(targetSign = exitSign, velocityX = vx, fromGesture = true)
         }
-        commitPop(targetSign = exitSign, velocityX = vx, fromGesture = true)
       } catch (_: CancellationException) {
-        animateToRest(velocityX = velocityTracker.calculateVelocity().x)
+        if (hasEdgeGesture) {
+          animateToRest(velocityX = velocityTracker.calculateVelocity().x)
+        }
       }
     }
 

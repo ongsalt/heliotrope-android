@@ -1,5 +1,6 @@
 package lt.ongsa.heliotrope.android.ui.transition
 
+import androidx.activity.BackEventCompat
 import androidx.compose.animation.core.SpringSpec
 import androidx.compose.animation.core.spring
 import androidx.compose.ui.geometry.Rect
@@ -60,6 +61,15 @@ fun shouldCommitHeroPullDownDismiss(
   val fraction = dy / dismissThresholdPx
   return fraction >= 0.32f || (fraction >= 0.10f && velocityY > 950f)
 }
+
+/**
+ * Returns `true` when [ev] represents a non-gesture Back press (3-button navbar Back, hardware
+ * Back key, or Escape) rather than an interactive left/right edge swipe. Android emits these as
+ * [BackEventCompat.EDGE_NONE] at `(0, 0)`, and some dispatchers emit synthetic `(0, 0)` events
+ * without a real finger touch position.
+ */
+fun isNonEdgeBackEvent(ev: BackEventCompat): Boolean =
+  ev.swipeEdge == BackEventCompat.EDGE_NONE || (ev.touchX == 0f && ev.touchY == 0f)
 
 /**
  * Decides whether releasing a full-page rightward slide gesture should pop the pushed screen.
