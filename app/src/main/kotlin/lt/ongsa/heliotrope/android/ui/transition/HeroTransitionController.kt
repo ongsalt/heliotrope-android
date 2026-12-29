@@ -392,6 +392,7 @@ class DetailVisitController(
   private var lastMotionNanos: Long? = null
 
   private var dragOffset = Offset.Zero
+  private var predictiveBackStartOffset = Offset.Zero
   private var openAnimationLaunched = false
 
   private var frameJob: Job? = null
@@ -613,6 +614,7 @@ class DetailVisitController(
     containerRectState = null
     dragFractionState = 0f
     dragOffset = Offset.Zero
+    predictiveBackStartOffset = Offset.Zero
     targetAnchorTopLeft = null
     targetScrollDelta = Offset.Zero
     phase = VisitPhase.Resting
@@ -715,6 +717,8 @@ class DetailVisitController(
     if (phase == VisitPhase.Closing || activeSha != sha256) return
     val resting = detailBoundsBySha[sha256] ?: return
     if (phase != VisitPhase.Dragging) {
+      val current = heroOverlayRect ?: currentHeroRect ?: resting
+      predictiveBackStartOffset = current.center - resting.center
       cancelJobs()
       targetAnchorTopLeft = null
       targetScrollDelta = Offset.Zero
@@ -723,8 +727,8 @@ class DetailVisitController(
       lastMotionNanos = null
       phase = VisitPhase.Dragging
     }
-    dragOffset = offset
-    applyDragRects(resting, offset, forcedProgress = progress.coerceIn(0f, 1f))
+    dragOffset = predictiveBackStartOffset + offset
+    applyDragRects(resting, dragOffset, forcedProgress = progress.coerceIn(0f, 1f))
   }
 
   private fun applyDragRects(restingHero: Rect, offset: Offset, forcedProgress: Float?) {

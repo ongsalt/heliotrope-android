@@ -118,6 +118,8 @@ class PageSlideController(
 
   private var swipeStartRawX = 0f
   private var swipeCurrentRawX = 0f
+  private var backGestureStarted = false
+  private var backStartRawX = 0f
 
   fun launchEnter() {
     offsetX.launchAnimateTo(
@@ -201,14 +203,30 @@ class PageSlideController(
     )
   }
 
+  override fun onPrepareBack() {
+    backGestureStarted = false
+  }
+
   override fun onEdgeBackProgress(rawDelta: Offset, progress: Float, swipeEdge: Int) {
+    if (!backGestureStarted) {
+      backGestureStarted = true
+      val visualX = offsetX.value
+      backStartRawX = if (hasPopGuard) {
+        invertPopGuardResistance(visualX, widthPx)
+      } else {
+        visualX
+      }
+      offsetX.value = visualX
+    }
     phase = PushLayerPhase.Dragging
     val sign = if (swipeEdge == BackEventCompat.EDGE_RIGHT) -1f else 1f
     val dx = if (abs(rawDelta.x) > 1f) rawDelta.x else sign * progress * widthPx * 0.5f
-    offsetX.value = if (hasPopGuard) applyPopGuardResistance(dx, widthPx) else dx
+    val targetRawX = backStartRawX + dx
+    offsetX.value = if (hasPopGuard) applyPopGuardResistance(targetRawX, widthPx) else targetRawX
   }
 
   override fun onEdgeBackCommit(velocity: Velocity, lastSwipeEdge: Int) {
+    backGestureStarted = false
     val finalX = offsetX.value
     val fallbackSign = if (lastSwipeEdge == BackEventCompat.EDGE_RIGHT) -1f else 1f
     val exitSign = if (abs(finalX) > 2f) {
@@ -220,10 +238,12 @@ class PageSlideController(
   }
 
   override fun onEdgeBackCancel(velocity: Velocity) {
+    backGestureStarted = false
     animateToRest(velocityX = velocity.x)
   }
 
   override fun onNonEdgeBack() {
+    backGestureStarted = false
     commitPop(targetSign = 1f, velocityX = 0f, fromGesture = true)
   }
 }
