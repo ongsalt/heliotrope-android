@@ -385,6 +385,12 @@ class DetailVisitController(
   private var targetAnchorTopLeft: Offset? = null
   private var targetScrollDelta by mutableStateOf(Offset.Zero)
 
+  // Real 4D per-edge rect velocity trackers during drag/predictive-back (captures both 2D
+  // translation and shrink-scale edge velocities, matching caif's BoundsVelocityTracker).
+  private val heroDragTracker = BoundsVelocityTracker()
+  private val containerDragTracker = BoundsVelocityTracker()
+  private var lastMotionNanos: Long? = null
+
   private var dragOffset = Offset.Zero
   private var openAnimationLaunched = false
 
@@ -618,6 +624,7 @@ class DetailVisitController(
       val durationScale = currentCoroutineContext()[MotionDurationScale]
       while (heroRectAnim.isRunning || containerRectAnim.isRunning || dragFractionAnim.isRunning) {
         withFrameNanos { frameNanos ->
+          lastMotionNanos = frameNanos
           val scale = durationScale?.scaleFactor ?: 1f
           if (heroRectAnim.isRunning) {
             heroRectAnim.advance(frameNanos, scale)
@@ -687,6 +694,9 @@ class DetailVisitController(
     cancelJobs()
     targetAnchorTopLeft = null
     targetScrollDelta = Offset.Zero
+    heroDragTracker.reset()
+    containerDragTracker.reset()
+    lastMotionNanos = null
 
     dragOffset = initialOffset
     phase = VisitPhase.Dragging
@@ -708,6 +718,9 @@ class DetailVisitController(
       cancelJobs()
       targetAnchorTopLeft = null
       targetScrollDelta = Offset.Zero
+      heroDragTracker.reset()
+      containerDragTracker.reset()
+      lastMotionNanos = null
       phase = VisitPhase.Dragging
     }
     dragOffset = offset
@@ -739,6 +752,11 @@ class DetailVisitController(
     } else {
       nextHero
     }
+    val nowNanos = System.nanoTime()
+    heroDragTracker.add(nowNanos, nextHero)
+    containerDragTracker.add(nowNanos, nextContainer)
+    lastMotionNanos = nowNanos
+
     heroRectAnim.snapTo(nextHero)
     containerRectAnim.snapTo(nextContainer)
     dragFractionAnim.snapTo(fraction)
@@ -756,6 +774,36 @@ class DetailVisitController(
     }
   }
 
+  private fun resolveHandoffVelocity(
+    fromPhase: VisitPhase,
+    pointerVelocity: Velocity,
+    tracker: BoundsVelocityTracker,
+    anim: SpecAnimation<Rect, *>,
+  ): Rect {
+    if (fromPhase == VisitPhase.Dragging) {
+      val tracked = tracker.velocityRect(
+        nowNanos = System.nanoTime(),
+        maxSpeedPxPerSec = maxVelocityPxPerSec,
+      )
+      if (tracked != Rect.Zero) return tracked
+      val vx = pointerVelocity.x.coerceIn(-maxVelocityPxPerSec, maxVelocityPxPerSec)
+      val vy = pointerVelocity.y.coerceIn(-maxVelocityPxPerSec, maxVelocityPxPerSec)
+      return Rect(vx, vy, vx, vy)
+    }
+    if (fromPhase == VisitPhase.Opening || fromPhase == VisitPhase.SnappingBack) {
+      val v = anim.velocityAsValue
+      return Rect(
+        left = v.left.coerceIn(-maxVelocityPxPerSec, maxVelocityPxPerSec),
+        top = v.top.coerceIn(-maxVelocityPxPerSec, maxVelocityPxPerSec),
+        right = v.right.coerceIn(-maxVelocityPxPerSec, maxVelocityPxPerSec),
+        bottom = v.bottom.coerceIn(-maxVelocityPxPerSec, maxVelocityPxPerSec),
+      )
+    }
+    val vx = pointerVelocity.x.coerceIn(-maxVelocityPxPerSec, maxVelocityPxPerSec)
+    val vy = pointerVelocity.y.coerceIn(-maxVelocityPxPerSec, maxVelocityPxPerSec)
+    return Rect(vx, vy, vx, vy)
+  }
+
   fun cancelDrag(velocity: Velocity = Velocity.Zero) {
     if (phase != VisitPhase.Dragging) return
     val restingHero = detailBoundsBySha[activeSha]
@@ -770,31 +818,34 @@ class DetailVisitController(
       return
     }
 
+    val heroVel = resolveHandoffVelocity(VisitPhase.Dragging, velocity, heroDragTracker, heroRectAnim)
+    val containerVel = resolveHandoffVelocity(VisitPhase.Dragging, velocity, containerDragTracker, containerRectAnim)
+    val handoffStartNanos = if (heroVel != Rect.Zero) lastMotionNanos else null
+
     phase = VisitPhase.SnappingBack
     heroRectState = startHero
     containerRectState = startContainer
     dragFractionState = startDragFrac
 
-    val vx = velocity.x.coerceIn(-maxVelocityPxPerSec, maxVelocityPxPerSec)
-    val vy = velocity.y.coerceIn(-maxVelocityPxPerSec, maxVelocityPxPerSec)
-    val rectVel = Rect(vx, vy, vx, vy)
-
     heroRectAnim.animateWithValueVelocity(
       from = startHero,
       to = restingHero,
       spec = HeroSnapBackSpring,
-      initialVelocity = rectVel,
+      initialVelocity = heroVel,
+      startNanos = handoffStartNanos,
     )
     containerRectAnim.animateWithValueVelocity(
       from = startContainer,
       to = screenRect,
       spec = HeroSnapBackSpring,
-      initialVelocity = rectVel,
+      initialVelocity = containerVel,
+      startNanos = handoffStartNanos,
     )
     dragFractionAnim.animate(
       from = startDragFrac,
       to = 0f,
       spec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+      startNanos = handoffStartNanos,
     )
 
     runFrameLoop {
@@ -816,6 +867,7 @@ class DetailVisitController(
   ) {
     if (phase == VisitPhase.Closing) return
 
+    val fromPhase = phase
     val rootSize = cellRegistry.rootSize()
     val restingHero = detailBoundsBySha[activeSha]
     val targetCell = cellRegistry.cellRectFor(activeSha)
@@ -824,7 +876,10 @@ class DetailVisitController(
     val startHeroRect = heroOverlayRect ?: currentHeroRect ?: restingHero
     val startContainerRect = containerClipRect ?: screenRect
     val startCorners = containerCornerRadiiPx
-    val startScrimAlpha = if (phase == VisitPhase.Resting) MAX_BACKDROP_SCRIM_ALPHA else backdropScrimAlpha
+    val startScrimAlpha = if (fromPhase == VisitPhase.Resting) MAX_BACKDROP_SCRIM_ALPHA else backdropScrimAlpha
+    val heroVel = resolveHandoffVelocity(fromPhase, velocity, heroDragTracker, heroRectAnim)
+    val containerVel = resolveHandoffVelocity(fromPhase, velocity, containerDragTracker, containerRectAnim)
+    val handoffStartNanos = if (heroVel != Rect.Zero) lastMotionNanos else null
 
     cancelJobs()
     phase = VisitPhase.Closing
@@ -853,21 +908,19 @@ class DetailVisitController(
     containerRectState = containerStart
     dragFractionState = 0f
 
-    val vx = velocity.x.coerceIn(-maxVelocityPxPerSec, maxVelocityPxPerSec)
-    val vy = velocity.y.coerceIn(-maxVelocityPxPerSec, maxVelocityPxPerSec)
-    val rectVel = Rect(vx, vy, vx, vy)
-
     heroRectAnim.animateWithValueVelocity(
       from = startHeroRect,
       to = targetCell,
       spec = HeroCloseSpring,
-      initialVelocity = rectVel,
+      initialVelocity = heroVel,
+      startNanos = handoffStartNanos,
     )
     containerRectAnim.animateWithValueVelocity(
       from = containerStart,
       to = targetCell,
       spec = HeroCloseSpring,
-      initialVelocity = rectVel,
+      initialVelocity = containerVel,
+      startNanos = handoffStartNanos,
     )
     dragFractionAnim.snapTo(0f)
 
