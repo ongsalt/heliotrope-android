@@ -1,9 +1,12 @@
 package lt.ongsa.heliotrope.android.ui
 
 import androidx.activity.BackEventCompat
+import kotlin.time.Duration.Companion.milliseconds
 import lt.ongsa.heliotrope.android.ui.transition.isNonEdgeBackEvent
+import lt.ongsa.heliotrope.android.ui.transition.perceptualSpring
 import lt.ongsa.heliotrope.android.ui.transition.shouldCommitHeroPullDownDismiss
 import lt.ongsa.heliotrope.android.ui.transition.shouldCommitPageSlideDismiss
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -68,5 +71,20 @@ class ZoomTransitionTest {
         BackEventCompat(touchX = 1068f, touchY = 620f, progress = 0.25f, swipeEdge = BackEventCompat.EDGE_RIGHT),
       ),
     )
+  }
+
+  @Test
+  fun perceptualSpringMatchesSwiftUiDurationAndBounceFormula() {
+    val critical = perceptualSpring<Float>(duration = 500.milliseconds, bounce = 0f)
+    assertEquals(1f, critical.dampingRatio, 1e-4f)
+    // (2*pi / 0.5)^2 = 16*pi^2 ≈ 157.91367
+    assertEquals(157.9137f, critical.stiffness, 0.05f)
+
+    val underdamped = perceptualSpring<Float>(duration = 300.milliseconds, bounce = 0.12f)
+    assertEquals(0.88f, underdamped.dampingRatio, 1e-4f)
+    assertEquals(438.649f, underdamped.stiffness, 0.1f)
+
+    val overdamped = perceptualSpring<Float>(duration = 400.milliseconds, bounce = -0.5f)
+    assertEquals(2f, overdamped.dampingRatio, 1e-4f)
   }
 }

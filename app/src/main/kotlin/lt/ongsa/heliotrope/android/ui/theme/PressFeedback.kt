@@ -2,7 +2,6 @@ package lt.ongsa.heliotrope.android.ui.theme
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.IndicationNodeFactory
 import androidx.compose.foundation.interaction.InteractionSource
@@ -32,11 +31,13 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.util.lerp
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlin.time.Duration.Companion.milliseconds
+import lt.ongsa.heliotrope.android.ui.transition.perceptualSpring
 
 private const val MAX_HIGHLIGHT_ALPHA = 0.10f
 private val HighlightFadeOutSpec = tween<Float>(durationMillis = 120, easing = FastOutSlowInEasing)
 private val PressScaleDownSpec = tween<Float>(durationMillis = 65, easing = FastOutSlowInEasing)
-private val PressScaleReleaseSpec = spring<Float>(dampingRatio = 0.72f, stiffness = 900f)
+private val PressScaleReleaseSpec = perceptualSpring<Float>(duration = 210.milliseconds, bounce = 0.28f)
 
 /**
  * Pure-Compose press highlight indication replacing Android's platform `RippleDrawable`.

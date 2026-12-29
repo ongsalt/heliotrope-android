@@ -2,8 +2,8 @@ package lt.ongsa.heliotrope.android.ui.transition
 
 import androidx.activity.BackEventCompat
 import androidx.compose.animation.core.SpringSpec
-import androidx.compose.animation.core.spring
 import androidx.compose.ui.geometry.Rect
+import kotlin.time.Duration.Companion.milliseconds
 
 fun thumbnailCacheKey(sha256: String): String = "heliotrope_thumb_$sha256"
 
@@ -15,34 +15,34 @@ fun heroImageCacheKey(sha256: String): String = "heliotrope_hero_$sha256"
  */
 private val HeroRectVisibilityThreshold = Rect(0.05f, 0.05f, 0.05f, 0.05f)
 
-val HeroOpenSpring: SpringSpec<Rect> = spring(
-  dampingRatio = 0.88f,
-  stiffness = 430f,
+val HeroOpenSpring: SpringSpec<Rect> = perceptualSpring(
+  duration = 300.milliseconds,
+  bounce = 0.12f,
   visibilityThreshold = HeroRectVisibilityThreshold,
 )
 
-val HeroCloseSpring: SpringSpec<Rect> = spring(
-  dampingRatio = 0.86f,
-  stiffness = 370f,
+val HeroCloseSpring: SpringSpec<Rect> = perceptualSpring(
+  duration = 325.milliseconds,
+  bounce = 0.14f,
   visibilityThreshold = HeroRectVisibilityThreshold,
 )
 
-val HeroSnapBackSpring: SpringSpec<Rect> = spring(
-  dampingRatio = 0.88f,
-  stiffness = 430f,
+val HeroSnapBackSpring: SpringSpec<Rect> = perceptualSpring(
+  duration = 300.milliseconds,
+  bounce = 0.12f,
   visibilityThreshold = HeroRectVisibilityThreshold,
 )
 
 /** Matching scalar springs for full-page stack slide transitions (same feel as hero springs). */
-val PageSlideEnterSpring: SpringSpec<Float> = spring(
-  dampingRatio = 0.88f,
-  stiffness = 430f,
+val PageSlideEnterSpring: SpringSpec<Float> = perceptualSpring(
+  duration = 300.milliseconds,
+  bounce = 0.12f,
   visibilityThreshold = 0.05f,
 )
 
-val PageSlidePopSpring: SpringSpec<Float> = spring(
-  dampingRatio = 0.86f,
-  stiffness = 370f,
+val PageSlidePopSpring: SpringSpec<Float> = perceptualSpring(
+  duration = 325.milliseconds,
+  bounce = 0.14f,
   visibilityThreshold = 0.05f,
 )
 
