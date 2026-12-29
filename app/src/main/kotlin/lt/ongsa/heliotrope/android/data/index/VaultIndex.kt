@@ -421,9 +421,9 @@ class InMemoryVaultIndex : VaultIndex {
         }
       }
       .sortedWith(
-        compareByDescending<TagWithCount> { needle.isNotEmpty() && (it.tag.name == needle || it.matchedAlias == needle) }
+        compareByDescending<TagWithCount> { it.postCount }
+          .thenByDescending { needle.isNotEmpty() && (it.tag.name == needle || it.matchedAlias == needle) }
           .thenByDescending { needle.isNotEmpty() && (it.tag.name.startsWith(needle) || it.matchedAlias?.startsWith(needle) == true) }
-          .thenByDescending { it.postCount }
           .thenBy { it.tag },
       )
   }

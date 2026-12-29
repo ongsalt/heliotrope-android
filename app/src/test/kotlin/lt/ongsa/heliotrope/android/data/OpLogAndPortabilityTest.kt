@@ -270,4 +270,31 @@ class OpLogAndPortabilityTest {
     assertEquals("share_url:vxtwitter", indexC.getPostDetail(saved1.sha256)?.importMethod)
     assertEquals(listOf("mk"), indexC.getTagById(mikaTag.id)?.aliases)
   }
+
+  @Test
+  fun suggestTagsSortsByImageCountDescending() = runTest {
+    val vaultDir = tempFolder.newFolder("vault-suggest-order")
+    val opLog = OpLogStore(vaultDir)
+    val blob = BlobStore(opLog.mediaDir)
+    val index = InMemoryVaultIndex()
+    val repo = VaultRepository(opLog, blob, index)
+
+    val img1 = File(tempFolder.root, "s1.png").apply { writeBytes(fakePngBytes(100, 100, 0x11)) }
+    val img2 = File(tempFolder.root, "s2.png").apply { writeBytes(fakePngBytes(100, 100, 0x22)) }
+    val img3 = File(tempFolder.root, "s3.png").apply { writeBytes(fakePngBytes(100, 100, 0x33)) }
+
+    val popularPartial = repo.resolveOrCreateTag(ParsedTagInput(TagNamespace.GENERAL, "1girl"), nowMillis = 1000L)
+    val rareExact = repo.resolveOrCreateTag(ParsedTagInput(TagNamespace.GENERAL, "girl"), nowMillis = 1010L)
+    val rarePrefix = repo.resolveOrCreateTag(ParsedTagInput(TagNamespace.GENERAL, "girl_in_red"), nowMillis = 1020L)
+
+    repo.importFile(img1, "image/png", "s1.png", tags = listOf(popularPartial), sources = emptyList(), note = null, nowMillis = 1100L)
+    repo.importFile(img2, "image/png", "s2.png", tags = listOf(popularPartial), sources = emptyList(), note = null, nowMillis = 1200L)
+    repo.importFile(img3, "image/png", "s3.png", tags = listOf(rareExact, rarePrefix), sources = emptyList(), note = null, nowMillis = 1300L)
+
+    val suggestions = repo.suggestTags("girl")
+    assertEquals(
+      listOf(popularPartial.id, rareExact.id, rarePrefix.id),
+      suggestions.map { it.tag.id },
+    )
+  }
 }
